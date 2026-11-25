@@ -8,7 +8,7 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
-        files: "bangicode_brand.*"
+        files: "fake_company_brand.*"
         exclude: ".*json$|.*txt$|.*csv|.*md|.*svg"
       - id: check-merge-conflict
       - id: check-ast
@@ -38,11 +38,11 @@ repos:
         # Ignore any files that might contain jinja / bundles
         exclude: |
             (?x)^(
-                bangicode_brand/public/dist/.*|
+                fake_company_brand/public/dist/.*|
                 .*node_modules.*|
                 .*boilerplate.*|
-                bangicode_brand/templates/includes/.*|
-                bangicode_brand/public/js/lib/.*
+                fake_company_brand/templates/includes/.*|
+                fake_company_brand/public/js/lib/.*
             )$
 
 
@@ -55,12 +55,12 @@ repos:
         # Ignore any files that might contain jinja / bundles
         exclude: |
             (?x)^(
-                bangicode_brand/public/dist/.*|
+                fake_company_brand/public/dist/.*|
                 cypress/.*|
                 .*node_modules.*|
                 .*boilerplate.*|
-                bangicode_brand/templates/includes/.*|
-                bangicode_brand/public/js/lib/.*
+                fake_company_brand/templates/includes/.*|
+                fake_company_brand/public/js/lib/.*
             )$
 
 ci:

@@ -1,4 +1,4 @@
-### Bangicode Brand
+### Fake Company Brand
 
 White-label branding from settings: theme, logos, app name, login page, email and letter head templates
 
@@ -9,7 +9,7 @@ You can install this app using the [bench](https://github.com/frappe/bench) CLI:
 ```bash
 cd $PATH_TO_YOUR_BENCH
 bench get-app $URL_OF_THIS_REPO --branch main
-bench install-app bangicode_brand
+bench install-app fake_company_brand
 ```
 
 ### Contributing
@@ -17,7 +17,7 @@ bench install-app bangicode_brand
 This app uses `pre-commit` for code formatting and linting. Please [install pre-commit](https://pre-commit.com/#installation) and enable it for this repository:
 
 ```bash
-cd apps/bangicode_brand
+cd apps/fake_company_brand
 pre-commit install
 ```
 

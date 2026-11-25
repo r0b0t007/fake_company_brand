@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-bangicode_brand-${{ github.event.number || github.ref }}
+  group: ci-fake_company_brand-${{ github.event.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -36,10 +36,10 @@ jobs:
         options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=2s --health-retries=10
 
     steps:
-      - name: Checkout bangicode_brand
+      - name: Checkout fake_company_brand
         uses: actions/checkout@v7
         with:
-          path: apps/bangicode_brand
+          path: apps/fake_company_brand
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -64,10 +64,10 @@ jobs:
       - name: Install apps
         working-directory: /home/runner/frappe-bench
         run: |
-          bench get-app bangicode_brand $GITHUB_WORKSPACE/apps/bangicode_brand
+          bench get-app fake_company_brand $GITHUB_WORKSPACE/apps/fake_company_brand
           bench setup requirements --dev
           bench new-site --db-root-password root --admin-password admin --mariadb-user-host-login-scope='%' test_site
-          bench --site test_site install-app bangicode_brand
+          bench --site test_site install-app fake_company_brand
         env:
           CI: 'Yes'
 
@@ -75,6 +75,6 @@ jobs:
         working-directory: /home/runner/frappe-bench
         run: |
           bench --site test_site set-config allow_tests true
-          bench --site test_site run-tests --app bangicode_brand
+          bench --site test_site run-tests --app fake_company_brand
         env:
           TYPE: server

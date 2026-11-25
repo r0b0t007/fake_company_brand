@@ -1,6 +1,6 @@
-app_name = "bangicode_brand"
-app_title = "Bangicode Brand"
-app_publisher = "Bangicode SARL"
+app_name = "fake_company_brand"
+app_title = "Fake Company Brand"
+app_publisher = "Fake Company SARL"
 app_description = (
 	"White-label branding from settings: theme, logos, app name, login page, email and letter head templates"
 )
@@ -15,17 +15,17 @@ required_apps = []
 # Each item in the list will be shown as an app in the apps page
 # add_to_apps_screen = [
 # 	{
-# 		"name": "bangicode_brand",
-# 		"logo": "/assets/bangicode_brand/logo.png",
-# 		"title": "Bangicode Brand",
-# 		"route": "/bangicode_brand",
-# 		"has_permission": "bangicode_brand.api.permission.has_app_permission",
+# 		"name": "fake_company_brand",
+# 		"logo": "/assets/fake_company_brand/logo.png",
+# 		"title": "Fake Company Brand",
+# 		"route": "/fake_company_brand",
+# 		"has_permission": "fake_company_brand.api.permission.has_app_permission",
 # 	}
 # ]
 
 # The dock, the rail down the left of the desk, is a document rather than a hook. Author it in
 # Manage Dock on a developer-mode site and press Export to App, and it is written to
-# `bangicode_brand/dock/bangicode_brand/bangicode_brand.json` for git to carry. An app that ships none has no
+# `fake_company_brand/dock/fake_company_brand/fake_company_brand.json` for git to carry. An app that ships none has no
 # rail: its sidebar gets a switcher in the header instead.
 #
 # A companion app, one that extends a host app rather than standing on its own, says so with
@@ -36,15 +36,15 @@ required_apps = []
 # ------------------
 
 # include js, css files in header of desk.html
-# app_include_css = "/assets/bangicode_brand/css/bangicode_brand.css"
-# app_include_js = "/assets/bangicode_brand/js/bangicode_brand.js"
+# app_include_css = "/assets/fake_company_brand/css/fake_company_brand.css"
+# app_include_js = "/assets/fake_company_brand/js/fake_company_brand.js"
 
 # include js, css files in header of web template
-# web_include_css = "/assets/bangicode_brand/css/bangicode_brand.css"
-# web_include_js = "/assets/bangicode_brand/js/bangicode_brand.js"
+# web_include_css = "/assets/fake_company_brand/css/fake_company_brand.css"
+# web_include_js = "/assets/fake_company_brand/js/fake_company_brand.js"
 
 # include custom scss in every website theme (without file extension ".scss")
-# website_theme_scss = "bangicode_brand/public/scss/website"
+# website_theme_scss = "fake_company_brand/public/scss/website"
 
 # include js, css files in header of web form
 # webform_include_js = {"doctype": "public/js/doctype.js"}
@@ -63,7 +63,7 @@ required_apps = []
 # Svg Icons
 # ------------------
 # include app icons in desk
-# app_include_icons = "bangicode_brand/public/icons.svg"
+# app_include_icons = "fake_company_brand/public/icons.svg"
 
 # Home Pages
 # ----------
@@ -90,60 +90,60 @@ required_apps = []
 
 # add methods and filters to jinja environment
 # jinja = {
-# 	"methods": "bangicode_brand.utils.jinja_methods",
-# 	"filters": "bangicode_brand.utils.jinja_filters"
+# 	"methods": "fake_company_brand.utils.jinja_methods",
+# 	"filters": "fake_company_brand.utils.jinja_filters"
 # }
 
 # Installation
 # ------------
 
-# before_install = "bangicode_brand.install.before_install"
-# after_install = "bangicode_brand.install.after_install"
+# before_install = "fake_company_brand.install.before_install"
+# after_install = "fake_company_brand.install.after_install"
 
 # Uninstallation
 # ------------
 
-# before_uninstall = "bangicode_brand.uninstall.before_uninstall"
-# after_uninstall = "bangicode_brand.uninstall.after_uninstall"
+# before_uninstall = "fake_company_brand.uninstall.before_uninstall"
+# after_uninstall = "fake_company_brand.uninstall.after_uninstall"
 
 # Integration Setup
 # ------------------
 # To set up dependencies/integrations with other apps
 # Name of the app being installed is passed as an argument
 
-# before_app_install = "bangicode_brand.utils.before_app_install"
-# after_app_install = "bangicode_brand.utils.after_app_install"
+# before_app_install = "fake_company_brand.utils.before_app_install"
+# after_app_install = "fake_company_brand.utils.after_app_install"
 
 # Integration Cleanup
 # -------------------
 # To clean up dependencies/integrations with other apps
 # Name of the app being uninstalled is passed as an argument
 
-# before_app_uninstall = "bangicode_brand.utils.before_app_uninstall"
-# after_app_uninstall = "bangicode_brand.utils.after_app_uninstall"
+# before_app_uninstall = "fake_company_brand.utils.before_app_uninstall"
+# after_app_uninstall = "fake_company_brand.utils.after_app_uninstall"
 
 # Build
 # ------------------
 # To hook into the build process
 
-# after_build = "bangicode_brand.build.after_build"
+# after_build = "fake_company_brand.build.after_build"
 
 # To hook into the build process of other apps
 # The list of apps being built is passed as an argument
 
-# after_app_build = "bangicode_brand.build.after_app_build"
+# after_app_build = "fake_company_brand.build.after_app_build"
 
 # Desk Notifications
 # ------------------
 # See frappe.core.notifications.get_notification_config
 
-# notification_config = "bangicode_brand.notifications.get_notification_config"
+# notification_config = "fake_company_brand.notifications.get_notification_config"
 
 # Awesome Bar
 # -----------
 # Extra search results: list of dicts with label, description, route, index.
 # route: ["List", "ToDo"], "/desk/docs/some/page", or "https://example.com"
-# awesomebar_search = ["bangicode_brand.search.awesomebar_results"]
+# awesomebar_search = ["fake_company_brand.search.awesomebar_results"]
 
 # Permissions
 # -----------
@@ -174,47 +174,47 @@ required_apps = []
 
 # scheduler_events = {
 # 	"all": [
-# 		"bangicode_brand.tasks.all"
+# 		"fake_company_brand.tasks.all"
 # 	],
 # 	"daily": [
-# 		"bangicode_brand.tasks.daily"
+# 		"fake_company_brand.tasks.daily"
 # 	],
 # 	"hourly": [
-# 		"bangicode_brand.tasks.hourly"
+# 		"fake_company_brand.tasks.hourly"
 # 	],
 # 	"weekly": [
-# 		"bangicode_brand.tasks.weekly"
+# 		"fake_company_brand.tasks.weekly"
 # 	],
 # 	"monthly": [
-# 		"bangicode_brand.tasks.monthly"
+# 		"fake_company_brand.tasks.monthly"
 # 	],
 # }
 
 # Testing
 # -------
 
-# before_tests = "bangicode_brand.install.before_tests"
+# before_tests = "fake_company_brand.install.before_tests"
 
 # Extend DocType Class
 # ------------------------------
 #
 # Specify custom mixins to extend the standard doctype controller.
 # extend_doctype_class = {
-# 	"Task": "bangicode_brand.custom.task.CustomTaskMixin"
+# 	"Task": "fake_company_brand.custom.task.CustomTaskMixin"
 # }
 
 # Overriding Methods
 # ------------------------------
 #
 # override_whitelisted_methods = {
-# 	"frappe.desk.doctype.event.event.get_events": "bangicode_brand.event.get_events"
+# 	"frappe.desk.doctype.event.event.get_events": "fake_company_brand.event.get_events"
 # }
 #
 # each overriding function accepts a `data` argument;
 # generated from the base implementation of the doctype dashboard,
 # along with any modifications made in other Frappe apps
 # override_doctype_dashboards = {
-# 	"Task": "bangicode_brand.task.get_dashboard_data"
+# 	"Task": "fake_company_brand.task.get_dashboard_data"
 # }
 
 # exempt linked doctypes from being automatically cancelled
@@ -228,13 +228,13 @@ required_apps = []
 
 # Request Events
 # ----------------
-# before_request = ["bangicode_brand.utils.before_request"]
-# after_request = ["bangicode_brand.utils.after_request"]
+# before_request = ["fake_company_brand.utils.before_request"]
+# after_request = ["fake_company_brand.utils.after_request"]
 
 # Job Events
 # ----------
-# before_job = ["bangicode_brand.utils.before_job"]
-# after_job = ["bangicode_brand.utils.after_job"]
+# before_job = ["fake_company_brand.utils.before_job"]
+# after_job = ["fake_company_brand.utils.after_job"]
 
 # User Data Protection
 # --------------------
@@ -264,7 +264,7 @@ required_apps = []
 # --------------------------------
 
 # auth_hooks = [
-# 	"bangicode_brand.auth.validate"
+# 	"fake_company_brand.auth.validate"
 # ]
 
 # Automatically update python controller files with type annotations for this app.

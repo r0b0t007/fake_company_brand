@@ -1,17 +1,17 @@
-# bangicode_brand
+# fake_company_brand
 
-Bangicode Brand: a Frappe app for ERPNext 16 by Bangicode SARL. Part of the MaroneERP white-label build (Linear project MaroneERP, team CHW).
+Fake Company Brand: a Frappe app for ERPNext 16 by Fake Company SARL. Part of the MaroneERP white-label build (Linear project MaroneERP, team CHW).
 
 - Requires: `frappe` only (`required_apps` in `hooks.py`).
-- Architecture: `bangicode-infra/docs/adr/0001-app-split.md`.
+- Architecture: `fake-company-infra/docs/adr/0001-app-split.md`.
 - Reference the Linear issue (`CHW-123`) in branch names, commits and PRs.
 
-## Commands (inside the dev container, `bangicode-infra/dev/`)
+## Commands (inside the dev container, `fake-company-infra/dev/`)
 
 ```bash
-bench --site marone.localhost run-tests --app bangicode_brand
+bench --site marone.localhost run-tests --app fake_company_brand
 bench --site marone.localhost migrate
-bench --site marone.localhost export-fixtures --app bangicode_brand
+bench --site marone.localhost export-fixtures --app fake_company_brand
 pre-commit run --all-files
 ```
 
