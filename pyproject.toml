@@ -1,7 +1,7 @@
 [project]
-name = "bangicode_brand"
+name = "fake_company_brand"
 authors = [
-    { name = "Bangicode SARL", email = "ahmedchioua@gmail.com"}
+    { name = "Fake Company SARL", email = "ahmedchioua@gmail.com"}
 ]
 description = "White-label branding from settings: theme, logos, app name, login page, email and letter head templates"
 requires-python = ">=3.14"
