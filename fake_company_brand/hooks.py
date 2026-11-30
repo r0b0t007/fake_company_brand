@@ -278,3 +278,12 @@ required_apps = []
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
+
+# Fixtures
+# --------
+
+# CHW-386: Flow (the AI assistant) is hidden for everyone but Administrator. Frappe ignores the standard
+# DocPerms of a DocType as soon as it has Custom DocPerms, so one Administrator row is enough.
+fixtures = [
+	{"dt": "Custom DocPerm", "filters": [["parent", "=", "Flow Session"]]},
+]
