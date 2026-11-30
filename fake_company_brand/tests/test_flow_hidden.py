@@ -6,6 +6,7 @@ from frappe.utils import get_datetime, now_datetime
 from fake_company_brand import flow
 
 SETTINGS = "Fake Company Brand Settings"
+STATE_DOCTYPE = "Fake Company Brand Flow State"
 ADMINISTRATOR = "Administrator"
 SYSTEM_MANAGER = "flow-switch-manager@example.com"
 FLOW_USER = "flow-switch-member@example.com"
@@ -77,6 +78,30 @@ def _site_state():
 	}
 
 
+def _raw_state():
+	return frappe.db.get_single_value(STATE_DOCTYPE, "state", cache=False)
+
+
+def _write_raw_state(value):
+	frappe.db.set_single_value(STATE_DOCTYPE, "state", value, update_modified=False)
+
+
+def _lose_state():
+	"""Remove the saved state, as if it had been lost."""
+	_write_raw_state(None)
+
+
+def _share_comments(name):
+	return frappe.db.count(
+		"Comment",
+		{
+			"reference_doctype": "Flow Session",
+			"reference_name": name,
+			"comment_type": ["in", ["Shared", "Unshared"]],
+		},
+	)
+
+
 def _can_read(user, doctype):
 	return frappe.has_permission(doctype, "read", user=user)
 
@@ -145,18 +170,24 @@ class TestFlowHidden(IntegrationTestCase):
 			ignore_permissions=True
 		)
 		self.made.append(("Flow Session", session.name))
+		# shared by someone else than Administrator, to check the owner comes back
+		frappe.set_user(SYSTEM_MANAGER)
 		frappe.share.add_docshare(
 			"Flow Session", session.name, SHARED_WITH, read=1, flags={"ignore_share_permission": 1}
 		)
+		frappe.set_user(ADMINISTRATOR)
 		shared = {"share_doctype": "Flow Session", "share_name": session.name, "user": SHARED_WITH}
+		comments = _share_comments(session.name)
 
 		_set_flow(0)
 		self.assertFalse(frappe.db.exists("DocShare", shared))
 		self.assertCannotRead(SHARED_WITH, "Flow Session")
 
 		_set_flow(1)
-		self.assertEqual(frappe.db.get_value("DocShare", shared, "read"), 1)
+		self.assertEqual(frappe.db.get_value("DocShare", shared, ["read", "owner"]), (1, SYSTEM_MANAGER))
 		self.assertTrue(_can_read(SHARED_WITH, "Flow Session"))
+		# hiding and showing is not someone sharing or un-sharing the chat
+		self.assertEqual(_share_comments(session.name), comments)
 
 	def test_triggers_are_switched_off_then_back_on(self):
 		_set_flow(1)
@@ -322,13 +353,108 @@ class TestFlowHidden(IntegrationTestCase):
 
 	def test_uninstall_gives_flow_back(self):
 		_set_flow(0)
+		hidden_by_app = flow.load_state()["workspaces"]
 		flow.show_flow()
 		self.assertTrue(_can_read(SYSTEM_MANAGER, "Flow Session"))
+		for name in hidden_by_app:
+			self.assertEqual(frappe.db.get_value("Workspace", name, "is_hidden"), 0)
+		state = flow.load_state()
+		self.assertFalse(state.pop("baseline"))
+		self.assertFalse(any(state.values()))
+
+	def test_a_trigger_running_as_a_flow_user_comes_back(self):
+		_set_flow(1)
+		trigger = self._trigger("Flow Switch Member Trigger", enabled=1, run_as=FLOW_USER)
+		_set_flow(0)
+		# loads the hidden permissions into the caches, as any request in between would
+		self.assertCannotRead(FLOW_USER, "Flow Agent")
+		_set_flow(1)
+		self.assertEqual(frappe.db.get_value("Flow Trigger", trigger, "enabled"), 1)
+
+	def test_unreadable_state_stops_hide_and_show(self):
+		_set_flow(0)
+		saved = _raw_state()
+		_write_raw_state("{not json")
+		with self.assertRaises(frappe.ValidationError):
+			_set_flow(0)
+		with self.assertRaises(frappe.ValidationError):
+			flow.apply_flow_visibility(show=True)
+		self.assertEqual(_raw_state(), "{not json")
+		_write_raw_state(saved)
+
+	def test_lost_state_does_not_leave_flow_on_for_nobody(self):
+		_set_flow(0)
+		rows = frappe.get_all("Custom DocPerm", filters={"parent": "Flow Session"}, pluck="name")
+		# workspaces hidden by someone else than this app, to hide again at the end
+		others = [
+			name
+			for name in frappe.get_all("Workspace", {"module": "Flow", "is_hidden": 1}, pluck="name")
+			if name not in flow.load_state()["workspaces"]
+		]
+		_lose_state()
+
+		# a hide takes the app's rows back instead of keeping them as the site's own
+		_set_flow(0)
+		self.assertEqual(
+			frappe.get_all("Custom DocPerm", filters={"parent": "Flow Session"}, pluck="name"), rows
+		)
+		self.assertEqual(flow.load_state()["baseline"].get("Flow Session"), "standard")
+
+		_lose_state()
+		_set_flow(1)
+		self.assertTrue(_can_read(SYSTEM_MANAGER, "Flow Session"))
+		self.assertTrue(_can_read(FLOW_USER, "Flow Session"))
 		for name in frappe.get_all("Workspace", filters={"module": "Flow"}, pluck="name"):
 			self.assertEqual(frappe.db.get_value("Workspace", name, "is_hidden"), 0)
-		self.assertIsNone(frappe.db.get_global(flow.STATE_KEY))
+		for name in others:
+			frappe.db.set_value("Workspace", name, "is_hidden", 1, update_modified=False)
 
-	def _trigger(self, title, enabled):
+	def test_a_large_state_round_trips(self):
+		saved = flow.load_state()
+		big = flow.load_state()
+		big["shares"] = [
+			{
+				"share_doctype": "Flow Session",
+				"share_name": f"flow-switch-{i:05d}",
+				"user": f"flow-switch-{i:05d}@example.com",
+				"everyone": 0,
+				"read": 1,
+				"write": 0,
+				"share": 0,
+				"submit": 0,
+				"owner": ADMINISTRATOR,
+			}
+			for i in range(3000)
+		]
+		flow.save_state(big)
+		self.assertEqual(flow.load_state()["shares"], big["shares"])
+		flow.save_state(saved)
+
+	def test_a_role_deleted_while_hidden_does_not_stop_show(self):
+		_set_flow(1)
+		role = frappe.get_doc({"doctype": "Role", "role_name": "Flow Switch Role"}).insert(
+			ignore_permissions=True
+		)
+		setup_custom_perms("Flow Session")
+		frappe.get_doc(
+			{"doctype": "Custom DocPerm", "parent": "Flow Session", "role": role.name, "read": 1}
+		).insert(ignore_permissions=True)
+		_set_flow(0)
+		frappe.delete_doc("Role", role.name, force=True, ignore_permissions=True)
+
+		_set_flow(1)
+		self.assertTrue(_can_read(SYSTEM_MANAGER, "Flow Session"))
+
+		# the row it could not put back is tried again on the next show
+		frappe.get_doc({"doctype": "Role", "role_name": "Flow Switch Role"}).insert(ignore_permissions=True)
+		_set_flow(1)
+		self.assertTrue(
+			frappe.db.exists("Custom DocPerm", {"parent": "Flow Session", "role": "Flow Switch Role"})
+		)
+		reset_perms("Flow Session")
+		frappe.delete_doc("Role", "Flow Switch Role", force=True, ignore_permissions=True)
+
+	def _trigger(self, title, enabled, run_as=ADMINISTRATOR):
 		name = (
 			frappe.get_doc(
 				{
@@ -338,7 +464,7 @@ class TestFlowHidden(IntegrationTestCase):
 					"event": "Scheduled",
 					"cron_expression": "0 6 * * *",
 					"prompt_template": "x",
-					"run_as": ADMINISTRATOR,
+					"run_as": run_as,
 					"enabled": enabled,
 				}
 			)

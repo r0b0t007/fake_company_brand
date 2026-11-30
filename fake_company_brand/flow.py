@@ -14,25 +14,38 @@ Off (the default) leaves Flow to Administrator alone:
 - shares of Flow documents are deleted, since one share is enough for `has_permission` on the
   DocType to answer yes.
 
-On undoes all of it from the saved state. Both are idempotent: they run after install, after
-every migrate, after another app is installed and on each save of the settings.
+On undoes all of it from the saved state. An item that cannot be put back (a role or user gone,
+a trigger that no longer validates) is logged and kept in the state for the next show, so it
+never stops a show or an uninstall. Both are idempotent: they run after install, after every
+migrate, after another app is installed and on each save of the settings.
 
-The state lives in a global default (`tabDefaultValue`), not in the settings form: it travels
-with database backups and saving it does not touch the settings' `modified`.
+The state is kept in the hidden Single "Fake Company Brand Flow State" (a long text, so its size
+is no practical limit), written without touching any `modified`. It travels with backups. Each run
+saves one, so a missing state means it was lost (or Flow was never hidden): then a lone row shaped
+exactly like the app's is taken as the app's, so Flow is neither kept hidden nor left "on" for
+nobody. A state that cannot be read stops both directions until it is fixed.
 """
 
 import json
 
 import frappe
-from frappe.utils import now_datetime
+from frappe import _
 
 SETTINGS = "Fake Company Brand Settings"
+STATE_DOCTYPE = "Fake Company Brand Flow State"
 FLOW_MODULE = "Flow"
 ADMINISTRATOR = "Administrator"
-STATE_KEY = "fake_company_brand_flow_state"
 STANDARD = "standard"
 
-STATE_LISTS = ("own_rows", "workspaces", "triggers", "agents", "knowledge_sources", "shares")
+STATE_LISTS = (
+	"own_rows",
+	"pending_permissions",
+	"workspaces",
+	"triggers",
+	"agents",
+	"knowledge_sources",
+	"shares",
+)
 # the row this app writes: Administrator, read, and nothing else
 OWN_ROW = {"role": ADMINISTRATOR, "permlevel": 0, "if_owner": 0, "read": 1}
 OTHER_RIGHTS = (
@@ -52,7 +65,7 @@ OTHER_RIGHTS = (
 	"mask",
 )
 RULE_KEY = ("role", "permlevel", "if_owner")
-# columns of a row that are bookkeeping, not part of the rule or share itself
+# columns of a row that are bookkeeping, not part of the rule itself
 BOOKKEEPING = (
 	"name",
 	"creation",
@@ -66,20 +79,34 @@ BOOKKEEPING = (
 	"_assign",
 	"_liked_by",
 )
-SHARE_FIELDS = ("share_doctype", "share_name", "user", "everyone", "read", "write", "share", "submit")
+SHARE_FIELDS = (
+	"share_doctype",
+	"share_name",
+	"user",
+	"everyone",
+	"read",
+	"write",
+	"share",
+	"submit",
+	"owner",
+)
 
 
 def apply_flow_visibility(show=None):
 	"""Make the site match the switch. `show` defaults to the saved setting."""
 	if not frappe.db.exists("Module Def", FLOW_MODULE):
 		return
+	# locks the state row, so two runs at once do not both act on the same old state
+	saved = _saved_state(for_update=True)
+	state = _parse_state(saved)
+	# every run saves a state, even an empty one: none at all means it was lost (or never hidden)
+	lost = not saved
 	if show is None:
 		show = frappe.db.get_single_value(SETTINGS, "afficher_flow", cache=False)
-	state = load_state()
 	if show:
-		_show(state)
+		_show(state, lost)
 	else:
-		_hide(state)
+		_hide(state, lost)
 	save_state(state)
 	_clear_caches()
 
@@ -100,8 +127,17 @@ def flow_doctypes():
 
 
 def load_state():
-	"""The saved state, or an empty one. Bad data is logged and ignored, so migrate goes on."""
-	saved = frappe.db.get_value("DefaultValue", {"parent": "__global", "defkey": STATE_KEY}, "defvalue")
+	"""The saved state, or an empty one when nothing is saved."""
+	return _parse_state(_saved_state())
+
+
+def _saved_state(for_update=False):
+	return frappe.db.get_single_value(STATE_DOCTYPE, "state", cache=False, for_update=for_update)
+
+
+def _parse_state(saved):
+	"""A saved value that cannot be read stops here: acting without it could record the app's own
+	rows as the site's, and saving over it would lose it."""
 	state = {}
 	if saved:
 		try:
@@ -109,22 +145,39 @@ def load_state():
 			if not isinstance(state, dict):
 				raise ValueError("not an object")
 		except ValueError:
-			frappe.log_error(title="Fake Company Brand: unreadable Flow state", message=saved)
-			state = {}
+			frappe.throw(
+				_(
+					"L'état enregistré de l'assistant Flow ({0}) est illisible. Corrigez-le ou videz-le "
+					"avant d'afficher ou de masquer Flow."
+				).format(_(STATE_DOCTYPE)),
+				title=_("État Flow illisible"),
+			)
 	loaded = {key: list(state.get(key) or []) for key in STATE_LISTS}
 	loaded["baseline"] = dict(state.get("baseline") or {})
 	return loaded
 
 
 def save_state(state):
-	empty = not state["baseline"] and not any(state[key] for key in STATE_LISTS)
-	frappe.db.set_global(STATE_KEY, None if empty else json.dumps(state, default=str))
+	frappe.db.set_single_value(STATE_DOCTYPE, "state", json.dumps(state, default=str), update_modified=False)
 
 
-def _hide(state):
+def is_own_shape(row) -> bool:
+	"""Exactly the row this app writes. Only used when the state was lost."""
+	return (
+		row.get("role") == ADMINISTRATOR
+		and all(int(row.get(k) or 0) == v for k, v in OWN_ROW.items() if k != "role")
+		and not any(row.get(right) for right in OTHER_RIGHTS)
+	)
+
+
+def _hide(state, lost=False):
 	own_rows = set(state["own_rows"])
 	for doctype in flow_doctypes():
 		rows = frappe.get_all("Custom DocPerm", filters={"parent": doctype}, fields=["*"])
+		if lost and len(rows) == 1 and is_own_shape(rows[0]):
+			# the state went missing while hidden: this is the app's row, not the site's
+			own_rows.add(rows[0].name)
+			state["own_rows"].append(rows[0].name)
 		if doctype not in state["baseline"]:
 			# first hide of this DocType: keep what it had, then leave only this app's row
 			theirs = [row for row in rows if row.name not in own_rows]
@@ -135,6 +188,9 @@ def _hide(state):
 		if not any(row.name in own_rows for row in rows):
 			state["own_rows"].append(_insert_own_row(doctype))
 
+	if lost:
+		# which workspaces this app hid went with the state: the Flow ones are taken as its own
+		state["workspaces"] = frappe.get_all("Workspace", {"module": FLOW_MODULE}, pluck="name")
 	_switch("Workspace", {"module": FLOW_MODULE, "is_hidden": 0}, "is_hidden", 1, state["workspaces"])
 	_switch("Flow Trigger", {"enabled": 1}, "enabled", 0, state["triggers"])
 	_switch("Flow Agent", {"public": 1}, "public", 0, state["agents"])
@@ -142,11 +198,20 @@ def _hide(state):
 	_delete_shares(state)
 
 
-def _show(state):
+def _show(state, lost=False):
+	if lost:
+		# the state went missing while hidden: a lone row shaped like the app's is the app's
+		for doctype in flow_doctypes():
+			rows = frappe.get_all("Custom DocPerm", filters={"parent": doctype}, fields=["*"])
+			if len(rows) == 1 and is_own_shape(rows[0]):
+				frappe.delete_doc("Custom DocPerm", rows[0].name, ignore_permissions=True, force=True)
+		# which workspaces were hidden went with it; showing Flow shows its workspaces
+		state["workspaces"] = frappe.get_all("Workspace", {"module": FLOW_MODULE}, pluck="name")
 	for name in state["own_rows"]:
 		if frappe.db.exists("Custom DocPerm", name):
 			frappe.delete_doc("Custom DocPerm", name, ignore_permissions=True, force=True)
 
+	pending = []
 	for doctype, baseline in state["baseline"].items():
 		if not frappe.db.exists("DocType", doctype):
 			continue
@@ -158,29 +223,74 @@ def _show(state):
 		else:
 			rows = baseline
 		for row in rows:
-			if _rule_key(row) not in present:
-				frappe.get_doc({**_strip(row), "doctype": "Custom DocPerm", "parent": doctype}).insert(
-					ignore_permissions=True
-				)
+			row = {**_strip(row), "parent": doctype}
+			if _rule_key(row) in present:
+				continue
+			if _restore_permission(row):
 				present.add(_rule_key(row))
+			else:
+				pending.append(row)
+	for row in state["pending_permissions"]:
+		if not _restore_permission(row):
+			pending.append(row)
+
+	# the permissions just changed: what follows checks them (a trigger's user must read its agent)
+	_clear_caches()
 
 	for name in state["workspaces"]:
 		if frappe.db.exists("Workspace", name):
 			frappe.db.set_value("Workspace", name, "is_hidden", 0, update_modified=False)
-	for name in state["agents"]:
-		if frappe.db.exists("Flow Agent", name):
-			frappe.db.set_value("Flow Agent", name, "public", 1, update_modified=False)
-	for name in state["knowledge_sources"]:
-		if frappe.db.exists("Flow Knowledge Source", name):
-			frappe.db.set_value("Flow Knowledge Source", name, "auto_sync", 1, update_modified=False)
-	for name in state["triggers"]:
-		_enable_trigger(name)
-	for share in state["shares"]:
-		_restore_share(share)
+	agents = _keep_failed(state["agents"], lambda name: _set_back("Flow Agent", name, "public", 1))
+	sources = _keep_failed(
+		state["knowledge_sources"], lambda name: _set_back("Flow Knowledge Source", name, "auto_sync", 1)
+	)
+	triggers = _keep_failed(state["triggers"], _enable_trigger)
+	shares = _keep_failed(state["shares"], _restore_share)
 
 	for key in STATE_LISTS:
 		state[key] = []
 	state["baseline"] = {}
+	state.update(
+		pending_permissions=pending,
+		agents=agents,
+		knowledge_sources=sources,
+		triggers=triggers,
+		shares=shares,
+	)
+
+
+def _attempt(title, action):
+	"""Run `action` in a savepoint. On error undo it, log it and return False."""
+	savepoint = f"fcb_flow_{frappe.generate_hash(length=8)}"
+	frappe.db.savepoint(savepoint)
+	try:
+		result = action()
+	except Exception:
+		frappe.db.rollback(save_point=savepoint)
+		frappe.clear_last_message()
+		frappe.log_error(title=title)
+		return False
+	frappe.db.release_savepoint(savepoint)
+	return result is not False
+
+
+def _keep_failed(items, restore):
+	"""Restore each item; return the ones that could not be, to try again on the next show."""
+	return [item for item in items if not _attempt(_("Flow : élément non rétabli"), lambda: restore(item))]
+
+
+def _restore_permission(row):
+	if not frappe.db.exists("Role", row.get("role")):
+		return False
+	return _attempt(
+		_("Flow : droit non rétabli sur {0}").format(row.get("parent")),
+		lambda: frappe.get_doc({**row, "doctype": "Custom DocPerm"}).insert(ignore_permissions=True),
+	)
+
+
+def _set_back(doctype, name, fieldname, value):
+	if frappe.db.exists(doctype, name):
+		frappe.db.set_value(doctype, name, fieldname, value, update_modified=False)
 
 
 def _switch(doctype, filters, fieldname, value, remembered):
@@ -217,31 +327,30 @@ def _enable_trigger(name):
 		return
 	trigger.enabled = 1
 	if trigger.event == "Scheduled":
-		trigger.last_fired_at = now_datetime()
-	try:
-		trigger.save(ignore_permissions=True)
-	except frappe.ValidationError:
-		frappe.clear_last_message()
-		frappe.log_error(title=f"Fake Company Brand: Flow Trigger {name} left disabled")
+		trigger.last_fired_at = frappe.utils.now_datetime()
+	trigger.save(ignore_permissions=True)
 
 
 def _delete_shares(state):
-	"""Delete the shares of Flow documents, keeping each to give it back. Through the document
-	where it still exists, so Flow's own DocShare hook tells its live relay the access is gone."""
+	"""Delete the shares of Flow documents, keeping each to give it back. Straight from the table,
+	since DocShare would comment "un-shared" on each document, then through the DocShare on_trash
+	hooks of the apps (Flow's tells its live relay that the access is gone)."""
 	shares = frappe.get_all(
 		"DocShare", filters={"share_doctype": ["in", flow_doctypes()]}, fields=["name", *SHARE_FIELDS]
 	)
+	hooks = frappe.get_hooks("doc_events").get("DocShare", {}).get("on_trash", [])
 	for share in shares:
 		state["shares"].append({field: share.get(field) for field in SHARE_FIELDS})
-		if share.share_name and frappe.db.exists(share.share_doctype, share.share_name):
-			doc = frappe.get_doc("DocShare", share.name)
-			doc.flags.ignore_share_permission = True
-			doc.delete(ignore_permissions=True)
-		else:
-			frappe.db.delete("DocShare", {"name": share.name})
+		doc = frappe.get_doc("DocShare", share.name)
+		frappe.db.delete("DocShare", {"name": share.name})
+		for method in hooks:
+			frappe.get_attr(method)(doc, "on_trash")
 
 
 def _restore_share(share):
+	"""Put a share back as it was, owner included, without the "shared" comment DocShare adds."""
+	if not frappe.db.exists("DocType", share["share_doctype"]):
+		return
 	if not frappe.db.exists(share["share_doctype"], share["share_name"]):
 		return
 	if share["user"] and not frappe.db.exists("User", share["user"]):
@@ -251,8 +360,10 @@ def _restore_share(share):
 		return
 	doc = frappe.new_doc("DocShare")
 	doc.update(share)
-	doc.flags.ignore_share_permission = True
-	doc.insert(ignore_permissions=True)
+	doc.creation = doc.modified = frappe.utils.now()
+	doc.modified_by = frappe.session.user
+	doc.set_new_name()
+	doc.db_insert()
 
 
 def _strip(row):
