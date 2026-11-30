@@ -114,7 +114,7 @@ before_uninstall = "fake_company_brand.flow.show_flow"
 # Name of the app being installed is passed as an argument
 
 # before_app_install = "fake_company_brand.utils.before_app_install"
-# after_app_install = "fake_company_brand.utils.after_app_install"
+after_app_install = "fake_company_brand.flow.after_app_install"
 
 # Integration Cleanup
 # -------------------
