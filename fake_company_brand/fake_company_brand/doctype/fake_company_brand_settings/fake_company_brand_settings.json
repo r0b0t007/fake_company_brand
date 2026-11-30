@@ -1,0 +1,42 @@
+{
+ "actions": [],
+ "creation": "2026-11-30 18:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "flow_section",
+  "afficher_flow"
+ ],
+ "fields": [
+  {
+   "fieldname": "flow_section",
+   "fieldtype": "Section Break",
+   "label": "Assistant Flow"
+  },
+  {
+   "default": "0",
+   "description": "Décoché : l'assistant Flow est masqué pour tous les utilisateurs sauf Administrator. Ses documents ne sont plus accessibles, son espace de travail est masqué (les gestionnaires d'espaces de travail le voient encore, marqué comme masqué), ses déclencheurs et la synchronisation automatique de ses sources de connaissances sont désactivés, ses agents publics deviennent privés et ses partages sont retirés. Coché : tout ce que cette option a changé est rétabli, partages compris. Tant que Flow est masqué, ce qu'Administrator y change (rendre un agent public, activer un déclencheur, partager un document Flow, « Rétablir les valeurs par défaut » dans le gestionnaire des autorisations) prend effet jusqu'à la prochaine migration ou le prochain enregistrement de ces paramètres.",
+   "fieldname": "afficher_flow",
+   "fieldtype": "Check",
+   "label": "Afficher l'assistant Flow"
+  }
+ ],
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-11-30 22:00:00",
+ "modified_by": "Administrator",
+ "module": "Fake Company Brand",
+ "name": "Fake Company Brand Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "role": "System Manager",
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

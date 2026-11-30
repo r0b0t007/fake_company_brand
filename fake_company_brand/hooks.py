@@ -98,12 +98,14 @@ required_apps = []
 # ------------
 
 # before_install = "fake_company_brand.install.before_install"
-# after_install = "fake_company_brand.install.after_install"
+# CHW-386: Flow is shown or hidden from Fake Company Brand Settings (fake_company_brand.flow).
+after_install = "fake_company_brand.flow.apply_flow_visibility"
+after_migrate = "fake_company_brand.flow.apply_flow_visibility"
 
 # Uninstallation
 # ------------
 
-# before_uninstall = "fake_company_brand.uninstall.before_uninstall"
+before_uninstall = "fake_company_brand.flow.show_flow"
 # after_uninstall = "fake_company_brand.uninstall.after_uninstall"
 
 # Integration Setup
@@ -112,7 +114,7 @@ required_apps = []
 # Name of the app being installed is passed as an argument
 
 # before_app_install = "fake_company_brand.utils.before_app_install"
-# after_app_install = "fake_company_brand.utils.after_app_install"
+after_app_install = "fake_company_brand.flow.after_app_install"
 
 # Integration Cleanup
 # -------------------
@@ -278,3 +280,8 @@ required_apps = []
 # ------------
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
+
+# Fixtures
+# --------
+
+# fixtures = []
