@@ -98,12 +98,14 @@ required_apps = []
 # ------------
 
 # before_install = "fake_company_brand.install.before_install"
-# after_install = "fake_company_brand.install.after_install"
+# CHW-386: Flow is shown or hidden from Fake Company Brand Settings (fake_company_brand.flow).
+after_install = "fake_company_brand.flow.apply_flow_visibility"
+after_migrate = "fake_company_brand.flow.apply_flow_visibility"
 
 # Uninstallation
 # ------------
 
-# before_uninstall = "fake_company_brand.uninstall.before_uninstall"
+before_uninstall = "fake_company_brand.flow.show_flow"
 # after_uninstall = "fake_company_brand.uninstall.after_uninstall"
 
 # Integration Setup
@@ -282,8 +284,4 @@ required_apps = []
 # Fixtures
 # --------
 
-# CHW-386: Flow (the AI assistant) is hidden for everyone but Administrator. Frappe ignores the standard
-# DocPerms of a DocType as soon as it has Custom DocPerms, so one Administrator row is enough.
-fixtures = [
-	{"dt": "Custom DocPerm", "filters": [["parent", "=", "Flow Session"]]},
-]
+# fixtures = []
