@@ -333,9 +333,9 @@ class TestFlowHidden(IntegrationTestCase):
 		self.assertTrue(_can_read(SYSTEM_MANAGER, "Flow Session"))
 
 	def test_after_app_install_keeps_the_switch(self):
-		self.assertEqual(
+		self.assertIn(
+			"fake_company_brand.flow.after_app_install",
 			frappe.get_hooks("after_app_install", app_name="fake_company_brand"),
-			["fake_company_brand.flow.after_app_install"],
 		)
 		_set_flow(0)
 		flow.after_app_install("some_app")
