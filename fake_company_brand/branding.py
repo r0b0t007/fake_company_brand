@@ -39,10 +39,13 @@ Where each value goes, and how:
   - Website Settings `app_name`, `app_logo` (the logo; e-mail headers use it), `favicon`,
     `splash_image`, `footer_powered` (the app name, with the "Powered by" switch);
   - Navbar Settings `app_logo` (the symbol: the top-left mark of the apps screen);
-  - Translation records, for the site language, English and the languages users chose, of the
-    desk strings that name the maker (`BRANDED_STRINGS`): the stock translation with "ERPNext" and
-    "Frappe" replaced by the brand name. The bare app names are left alone: the About dialog
-    credits the apps under their own names (CHW-82).
+  - Translation records, for the site language, English and the languages users chose, of every
+    message of the installed apps whose text names the product ("ERPNext", "Frappe HR", see
+    `MAKER_IN_TEXT`): field help, messages, labels. The text is the app's own translation (from
+    its compiled catalog, or the English source) with the brand name in its place. Left alone
+    (`CREDITED_NAMES`, `LEFT_ALONE`): the bare app names the About dialog credits (CHW-82),
+    install and upgrade offers, other products of the maker, copyright and licence texts.
+    Created in one batch, tracked in the state, refreshed at every migrate.
   Each write is remembered in the hidden Single "Fake Company Brand Branding State" with the value
   it replaced. A value the brand no longer sets gets that value back, unless someone changed it
   since: then it is left as it is and forgotten. A Translation the site already had for the same
@@ -99,15 +102,22 @@ MAKER_WORDS = re.compile(r"\b(?:ERPNext|Frappe)\b", re.IGNORECASE)
 MAKER_ASSETS = ("/assets/frappe/", "/assets/erpnext/", "/assets/hrms/")
 MAKER_HOSTS = ("frappe.io", "frappeframework.com", "erpnext.com", "frappe.cloud", "frappehr.com")
 
-# Desk strings that name the maker, shown in daily use: the settings workspace, the onboarding
-# banner, the HR login. Not the bare app names ("ERPNext", "Frappe HR"): the app tiles are renamed
-# in the boot, and the About dialog lists the apps under their own names (CHW-82: credits stay).
-BRANDED_STRINGS = (
-	"ERPNext Settings",
-	"Get to know ERPNext",
-	"Login to Frappe HR",
+# The product's name in the apps' messages (field help, messages, labels): "ERPNext", and
+# "Frappe HR" / "Frappe RH" since HR is part of the product the user works in. Bare "Frappe" is not
+# replaced: it names the framework and the maker (Frappe Cloud, Frappe Mail, Frappe Technologies).
+MAKER_IN_TEXT = re.compile(r"\bERPNext\b|\bFrappe (?:HR|RH)\b")
+# Messages left as they are: the bare app names the About dialog credits (CHW-82), offers to
+# install or upgrade a product, other products of the maker (Insights dashboards, CRM...),
+# copyright and licence texts.
+CREDITED_NAMES = frozenset(("ERPNext", "Frappe HR", "Frappe"))
+LEFT_ALONE = re.compile(
+	r"\binstall|\bupgrad|\bseparated from\b|\byarn\b|copyright|©|licen[cs]e|"
+	r"\bInsights\b|\bFrappe (?:CRM|Cloud|Helpdesk|Mail|School|Support|Technologies|Framework)\b",
+	re.IGNORECASE,
 )
-MAKER_IN_TEXT = re.compile(r"\b(?:ERPNext|Frappe(?: HR| RH)?)\b")
+
+# separates language, source and context in the state keys of the translations (unit separator)
+KEY_SEPARATOR = chr(0x1F)
 
 # stored settings this module writes: (doctype, fieldname) -> the brand value it takes
 STORED_FIELDS = (
@@ -481,57 +491,145 @@ def branded_text(text, app_name):
 	return MAKER_IN_TEXT.sub(app_name, text)
 
 
-def desired_translations(brand):
-	"""{(language, source): text} for the strings that name the maker."""
-	if not brand.app_name:
-		return {}
-	from frappe.translate import get_translations_from_apps
+def _catalog_messages(apps, language):
+	"""{(source, context): text} of the apps' compiled catalogs for one language (no dialect
+	resolution: the caller adds the base language first)."""
+	from babel.messages.mofile import read_mo
+	from frappe.gettext.translate import get_mo_path
 
 	out = {}
+	for app in apps:
+		path = get_mo_path(app, language.replace("-", "_"))
+		if not path.exists():
+			continue
+		with open(path, "rb") as f:
+			for message in read_mo(f):
+				if not message.id or not isinstance(message.id, str) or not message.string:
+					continue
+				context = message.context.decode() if isinstance(message.context, bytes) else message.context
+				out[(message.id, context or "")] = message.string
+	return out
+
+
+def _source_messages(apps):
+	"""(source, context) of the apps' messages that name the product, from their templates
+	(main.pot): what an English user reads, and the messages a catalog left untranslated."""
+	from babel.messages.pofile import read_po
+	from frappe.gettext.translate import get_pot_path
+
+	out = set()
+	for app in apps:
+		path = get_pot_path(app)
+		if not path.exists():
+			continue
+		with open(path, "rb") as f:
+			for message in read_po(f):
+				if message.id and isinstance(message.id, str) and MAKER_IN_TEXT.search(message.id):
+					out.add((message.id, message.context or ""))
+	return out
+
+
+def desired_translations(brand):
+	"""{(language, source, context): text} for every message of the installed apps whose text, in
+	a covered language, names the product: that text with the brand name in its place."""
+	if not brand.app_name:
+		return {}
+	from frappe.translate import get_parent_language
+
+	apps = frappe.get_installed_apps()
+	sources = _source_messages(apps)
+	out = {}
 	for language in translation_languages():
-		stock = get_translations_from_apps(language) if language != "en" else {}
-		for source in BRANDED_STRINGS:
-			text = branded_text(stock.get(source) or source, brand.app_name)
-			if text != source:
-				out[(language, source)] = text
+		catalog = {}
+		if language != "en":
+			if parent := get_parent_language(language):
+				catalog.update(_catalog_messages(apps, parent))
+			catalog.update(_catalog_messages(apps, language))
+		keys = sources | {key for key, text in catalog.items() if MAKER_IN_TEXT.search(text)}
+		for source, context in keys:
+			if source in CREDITED_NAMES or LEFT_ALONE.search(source):
+				continue
+			text = catalog.get((source, context)) or source
+			if MAKER_IN_TEXT.search(text):
+				# the app's own text (what _() returns) with the brand name, itself plain text:
+				# not sanitized, so quotes and entities stay as the app wrote them
+				out[(language, source, context)] = branded_text(text, brand.app_name)
 	return out
 
 
 def _apply_translations(brand, state):
+	"""Create, refresh or remove the Translation records of `desired_translations`, in a few
+	queries. Records are tracked in the state by (language, source, context); a record someone
+	edited since becomes theirs, and the site's own records are never touched."""
+	from frappe.translate import clear_cache as clear_translation_cache
+
 	mine = state["translations"]
 	desired = desired_translations(brand)
-	for (language, source), text in desired.items():
-		key = f"{language}\x1f{source}"
-		existing = frappe.db.get_value(
-			"Translation",
-			{"language": language, "source_text": source, "context": ("is", "not set")},
-			["name", "translated_text"],
-			as_dict=True,
-		)
-		record = mine.get(key)
-		if record and existing and existing.name == record["name"]:
-			if existing.translated_text != record["text"]:
-				# edited by someone since: theirs now
-				del mine[key]
-				continue
-			if existing.translated_text != text:
-				frappe.db.set_value("Translation", existing.name, "translated_text", text)
+	languages = {language for language, _source, _context in desired} | {
+		key.split(KEY_SEPARATOR, 1)[0] for key in mine
+	}
+	existing = {}
+	for row in frappe.get_all(
+		"Translation",
+		filters={"language": ["in", list(languages) or [""]]},
+		fields=["name", "language", "source_text", "context", "translated_text"],
+	):
+		existing[_translation_key(row.language, row.source_text, row.context)] = row
+
+	to_insert, to_delete = [], []
+	for (language, source, context), text in desired.items():
+		key = _translation_key(language, source, context)
+		row, record = existing.get(key), mine.get(key)
+		if record and row and row.name == record["name"]:
+			if row.translated_text != record["text"]:
+				del mine[key]  # edited by someone since: theirs now
+			elif row.translated_text != text:
+				frappe.db.set_value("Translation", row.name, "translated_text", text, update_modified=False)
 				record["text"] = text
 			continue
-		if record:
-			del mine[key]
-		if existing:
-			# the site's own translation of that string
-			continue
-		doc = frappe.get_doc(
-			{"doctype": "Translation", "language": language, "source_text": source, "translated_text": text}
-		).insert(ignore_permissions=True)
-		mine[key] = {"name": doc.name, "text": text}
+		mine.pop(key, None)
+		if row:
+			continue  # the site's own translation of that message
+		name = frappe.generate_hash(length=10)
+		to_insert.append((name, language, source, context or None, text))
+		mine[key] = {"name": name, "text": text}
 
-	for key in [key for key in mine if tuple(key.split("\x1f", 1)) not in desired]:
+	for key in [key for key in mine if _key_tuple(key) not in desired]:
 		record = mine.pop(key)
-		if frappe.db.get_value("Translation", record["name"], "translated_text") == record["text"]:
-			frappe.delete_doc("Translation", record["name"], ignore_permissions=True, force=True)
+		row = existing.get(key)
+		if row and row.name == record["name"] and row.translated_text == record["text"]:
+			to_delete.append(row.name)
+
+	if to_insert:
+		now, user = frappe.utils.now(), frappe.session.user
+		frappe.db.bulk_insert(
+			"Translation",
+			[
+				"name",
+				"language",
+				"source_text",
+				"context",
+				"translated_text",
+				"creation",
+				"modified",
+				"owner",
+				"modified_by",
+			],
+			[(*row, now, now, user, user) for row in to_insert],
+		)
+	if to_delete:
+		frappe.db.delete("Translation", {"name": ["in", to_delete]})
+	if to_insert or to_delete:
+		clear_translation_cache()
+
+
+def _translation_key(language, source, context):
+	return KEY_SEPARATOR.join((language, source, context or ""))
+
+
+def _key_tuple(key):
+	language, source, context = key.split(KEY_SEPARATOR, 2)
+	return (language, source, context)
 
 
 def load_state(for_update=False):
@@ -551,7 +649,12 @@ def load_state(for_update=False):
 			).format(STATE_DOCTYPE),
 		)
 		return None
-	return {"fields": dict(state.get("fields") or {}), "translations": dict(state.get("translations") or {})}
+	translations = {
+		# keys saved before the context was part of them: (language, source) without a context
+		(key if key.count(KEY_SEPARATOR) >= 2 else key + KEY_SEPARATOR): record
+		for key, record in (state.get("translations") or {}).items()
+	}
+	return {"fields": dict(state.get("fields") or {}), "translations": translations}
 
 
 def save_state(state):

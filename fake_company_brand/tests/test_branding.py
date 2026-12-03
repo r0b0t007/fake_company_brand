@@ -34,9 +34,8 @@ def _stored():
 def _our_translations():
 	return frappe.get_all(
 		"Translation",
-		filters={"source_text": ["in", branding.BRANDED_STRINGS]},
-		fields=["language", "source_text", "translated_text"],
-		order_by="language, source_text",
+		fields=["language", "source_text", "context", "translated_text"],
+		order_by="language, source_text, context",
 	)
 
 
@@ -194,9 +193,22 @@ class TestBranding(IntegrationTestCase):
 		language = "fr"
 		_set_brand(nom_application=NAME)
 		translations = {(t.language, t.source_text): t.translated_text for t in _our_translations()}
+		# a field help whose French translation names the product (Item, "Maintain Stock")
+		maintain_stock = (
+			"ERPNext will make a stock ledger entry for each transaction of this item. "
+			"Keep unchecked for non-stock or service items."
+		)
+		self.assertTrue(translations[(language, maintain_stock)].startswith(f"{NAME} créera une écriture"))
+		self.assertTrue(translations[("en", maintain_stock)].startswith(f"{NAME} will make a stock"))
+		self.assertTrue(frappe._(maintain_stock, lang="fr").startswith(f"{NAME} créera"))
+		# offers of other products are left alone
+		self.assertFalse([key for key in translations if "Insights" in key[1]])
+		# a second apply changes nothing
+		before = _our_translations()
+		branding.apply_branding()
+		self.assertEqual(_our_translations(), before)
 		self.assertEqual(translations[("en", "ERPNext Settings")], f"{NAME} Settings")
 		self.assertEqual(translations[("en", "Get to know ERPNext")], f"Get to know {NAME}")
-		self.assertEqual(translations[("en", "Login to Frappe HR")], f"Login to {NAME}")
 		# the bare app names keep their own: the About dialog credits them (CHW-82)
 		self.assertNotIn(("en", "ERPNext"), translations)
 		self.assertIn((language, "ERPNext Settings"), translations)
