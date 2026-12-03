@@ -76,6 +76,13 @@ def _ensure_role(role):
 		)
 
 
+def _standard_role():
+	"""A role that some DocType grants as standard."""
+	return frappe.get_all(
+		"DocPerm", filters={"role": ("not in", ["System Manager", "All"])}, pluck="role", limit=1
+	)[0]
+
+
 def _hidden_matrix():
 	return {
 		"roles": [SELLER, STORE],
@@ -332,6 +339,70 @@ class TestRoleMatrix(IntegrationTestCase):
 			}
 		)
 		self.assertTrue(any(OTHER in w and "not readers" in w for w in summary["warnings"]))
+
+	def test_reserved_and_standard_roles_cannot_be_matrix_roles(self):
+		for role in ("System Manager", "All"):
+			with self.assertRaises(frappe.ValidationError, msg=role):
+				_apply({"roles": [role]})
+		# a role that a DocType grants as standard would lose its rows
+		with self.assertRaises(frappe.ValidationError):
+			_apply({"roles": [_standard_role()]})
+
+	def test_guard_refetches_hidden_inputs_of_new_and_rekeyed_rows(self):
+		_apply(
+			{
+				"roles": [SELLER, STORE],
+				"rights": {"Contact": {SELLER: "rwc", STORE: "rwc"}},
+				"hidden": [
+					{
+						"level": LEVEL,
+						"readers": {SELLER: "rw"},
+						"fields": {"Contact Phone": ["is_primary_phone"]},
+						"guard": {
+							"row_keys": ["phone"],
+							"refetch_always": {"Contact Phone": ["is_primary_mobile_no"]},
+							"submit_requires": {"Contact Phone": "is_primary_mobile_no"},
+						},
+					}
+				],
+			}
+		)
+		contact = frappe.get_doc(
+			{
+				"doctype": "Contact",
+				"first_name": "_Test RM Garde",
+				"phone_nos": [
+					{"phone": "0600000001", "is_primary_phone": 1},
+					{"phone": "0600000002", "is_primary_phone": 0},
+				],
+			}
+		).insert(ignore_permissions=True)
+
+		def edited(user):
+			frappe.set_user(user)
+			doc = frappe.get_doc("Contact", contact.name)
+			doc._doc_before_save = frappe.get_doc("Contact", contact.name)
+			doc._action = "save"
+			doc.phone_nos[1].phone = "0600000009"  # re-keyed row
+			doc.append("phone_nos", {"phone": "0600000003", "is_primary_phone": 1})  # new row
+			for row in doc.phone_nos:
+				row.is_primary_mobile_no = 1
+			role_matrix.guard_rows(doc)
+			return doc
+
+		try:
+			store = edited(_make_user(STORE_USER, STORE))
+			self.assertEqual([r.is_primary_phone for r in store.phone_nos], [1, None, None])
+			self.assertEqual([r.is_primary_mobile_no for r in store.phone_nos], [None, None, None])
+			store._action = "submit"
+			with self.assertRaises(frappe.PermissionError):
+				role_matrix.guard_rows(store)
+
+			# a user who writes the level is left alone
+			seller = edited(_make_user(SELLER_USER, SELLER))
+			self.assertEqual([r.is_primary_phone for r in seller.phone_nos], [1, 0, 1])
+		finally:
+			frappe.set_user("Administrator")
 
 	def test_profiles_hold_exactly_their_roles(self):
 		_ensure_role(SELLER)

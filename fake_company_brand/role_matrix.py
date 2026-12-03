@@ -7,8 +7,10 @@ An app declares one or more matrices in its hooks:
 
 After every migrate (and when an app that declares one is installed) the engine merges all the
 matrices of the installed apps and makes the site match them. A System Manager can run it again
-with `fake_company_brand.role_matrix.apply_role_matrix`. It is idempotent: a second run changes
-nothing. Everything happens in one transaction, committed at the end, then the caches are cleared.
+with `fake_company_brand.role_matrix.apply_role_matrix` (queued on the long worker). It is
+idempotent: a second run changes nothing. Everything happens in one transaction, committed at the
+end, then the caches are cleared. On a fresh site, run a migrate after installing the apps: the
+install hook runs before the installing app's fixtures are synced.
 
 Data format (every key optional; keys starting with "_" are notes and ignored)::
 
@@ -24,6 +26,12 @@ Data format (every key optional; keys starting with "_" are notes and ignored)::
                 "level": 5,
                 "readers": {"Patron": "rw", "System Manager": "rw"},
                 "fields": {"Item": ["valuation_rate"], "Delivery Note Item": ["*valuation"]},
+                "guard": {  # optional, see guard_rows
+                    "row_keys": ["item_code", "uom", "warehouse"],
+                    "copy_from": {"Delivery Note Item": ["so_detail", "Sales Order Item"]},
+                    "refetch_always": {"Stock Reconciliation Item": ["valuation_rate"]},
+                    "submit_requires": {"Purchase Receipt Item": "purchase_order_item"},
+                },
             }
         ],
         "reports": {"Stock Balance": ["Patron"]},
@@ -38,7 +46,10 @@ cannot be submitted. Reader codes (hidden levels): r = read, w = write.
 
 What the engine does, in order:
 
-1. Roles: creates the matrix roles that are missing (desk access). Existing roles are not changed.
+1. Roles: creates the matrix roles that are missing (desk access, custom). Existing roles are not
+   changed. A matrix role must be the client's own: Administrator, Guest, All, Desk User, System
+   Manager and any role that a DocType grants as standard are refused, since the matrix owns (and
+   deletes) every Custom DocPerm row of its roles.
 2. Profiles: each Role Profile gets exactly the roles listed (roles that do not exist are skipped).
 3. Permissions ("replace" semantics for matrix roles, "add only" for every other role):
    - on each DocType it manages (the ones in `rights`, plus the parents that get hidden-level rows)
@@ -62,13 +73,20 @@ What the engine does, in order:
    lists a field keeps it. Helpers: "*currency" (Currency fields) and "*valuation" (any field whose
    name holds valuation, incoming_rate, outgoing_rate, stock_value or stock_queue, whatever its
    type). On a parent DocType the helpers only take read-only fields; on a child table, all.
-   Frappe resets a field above level 0 to its default on a new document when the user cannot
-   write that level, Table fields included, but leaves child rows of a new document alone. So:
+   For a user who cannot write a level, Frappe resets its fields before validate: on a new
+   document, the parent's fields (Table fields included) go back to their defaults, child rows are
+   left alone; on a saved document, existing child rows get their saved values back and new child
+   rows the child DocType's defaults (a rate of 0). So:
    - a Table field is never given a level (refused, logged);
    - on a parent, hide computed fields only (totals that validate recomputes). An input field
      listed by name on a parent is accepted, but a user without write at that level loses what
      they type or what a mapping filled in (fine for Item.valuation_rate, wrong for a discount);
-   - hide amounts inside child tables instead. A child field's level is checked against the
+   - hide amounts inside child tables instead, input fields included (rates): the engine's
+     `guard_rows` (before_validate) then handles the saved-document cases for the users who cannot
+     write the level: it copies a new or re-keyed row's hidden fields from the row it was made from
+     or empties them so the application fetches them again, empties `refetch_always` fields, and
+     refuses a submit without the `submit_requires` link. The rules are saved in the state;
+   - a child field's level is checked against the
      parent's permissions, and a child table can belong to many parents (Sales Taxes and Charges:
      Quotation, Sales Order, Delivery Note, Sales Invoice, POS Invoice and its template). The
      engine finds every parent (DocField and Custom Field Table options) and gives the readers
@@ -83,7 +101,7 @@ What the engine does, in order:
    plus the matrix roles listed. Extra Custom Roles of that report are deleted. Matrix roles are
    taken out of the Custom Roles of reports the matrix no longer lists.
 6. Settings: each value is applied once, and only if the field is empty then (0 counts as empty
-   for numbers and checks). Fields the site does not have yet are skipped and tried again at the
+   for numbers and checks), through the single document (its validation and on_update run). Fields the site does not have yet are skipped and tried again at the
    next run. Applied keys are remembered in the state, so a value changed or cleared later by a
    user is left alone. Exception: a single DocType that an installed app syncs as a fixture is
    rewritten at every migrate (fields missing from the file come back empty), so its values are
@@ -97,9 +115,11 @@ exports, standard and builder print formats). It does not cover:
 - the version history sent with a form (`getdoc` docinfo): the raw before/after values of a
   tracked DocType reach the browser, which only hides them on screen;
 - Jinja print formats (custom_format), which print what their template prints;
-- a saved draft edited by a user who cannot write the level: the hidden fields of its existing
-  child rows are put back to their saved values, so changing the item or unit of a row keeps the
-  old price. New documents and new rows of new documents are not affected.
+- a document mapped for the form (`make_mapped_doc`: Create > Delivery Note from an order) comes
+  back to the browser with its values, hidden ones included: stripping them would make the
+  application fetch list prices instead of the order's;
+- a saved draft edited by a user who cannot write the level: covered by `guard_rows` only for the
+  row keys, links and fields the data lists.
 The refresh of standard rows (3.) also brings back a standard right that someone removed by hand on
 a managed DocType: change rights through the matrix, not Role Permission Manager.
 """
@@ -134,6 +154,9 @@ SUBMIT_RIGHTS = ("submit", "cancel", "amend")
 HELPERS = ("*currency", "*valuation")
 VALUATION_MARKERS = ("valuation", "incoming_rate", "outgoing_rate", "stock_value", "stock_queue")
 NUMBER_TYPES = ("Check", "Int", "Float", "Currency", "Percent")
+GUARD_KEYS = ("row_keys", "copy_from", "refetch_always", "submit_requires")
+# roles every user or the system holds: a matrix role owns all its rows, these cannot be owned
+RESERVED_ROLES = ("Administrator", "Guest", "All", "Desk User", "System Manager")
 
 
 def after_migrate():
@@ -148,9 +171,16 @@ def after_app_install(app_name):
 
 @frappe.whitelist(methods=["POST"])
 def apply_role_matrix():
-	"""Apply the matrices again, for a System Manager. Returns the summary."""
+	"""Apply the matrices again, for a System Manager, on the long queue (it can take a while).
+	The summary lands in the state DocType."""
 	frappe.only_for("System Manager")
-	return apply_matrices()
+	frappe.enqueue(
+		"fake_company_brand.role_matrix.apply_matrices",
+		queue="long",
+		job_id="fcb_role_matrix",
+		deduplicate=True,
+	)
+	return _("La matrice des rôles sera appliquée en arrière-plan.")
 
 
 def load_matrices():
@@ -223,6 +253,11 @@ def validate_matrix(matrix, source="matrix"):
 			for spec in specs:
 				if spec.startswith("*") and spec not in HELPERS:
 					fail(_("assistant {0} inconnu sur {1}").format(spec, doctype))
+		unknown = set(group.get("guard", {})) - set(GUARD_KEYS)
+		if unknown:
+			fail(_("clés de garde inconnues {0}").format(", ".join(sorted(unknown))))
+	for role in sorted(roles & set(RESERVED_ROLES)):
+		fail(_("{0} ne peut pas être un rôle de la matrice").format(role))
 	for report, report_roles in matrix.get("reports", {}).items():
 		if set(report_roles) - roles:
 			fail(_("le rapport {0} cite des rôles hors matrice").format(report))
@@ -236,6 +271,8 @@ def apply_matrices(matrices=None, commit=True):
 		return None
 	run = _Run(merge_matrices(matrices), _load_state())
 	run.apply()
+	run.state["guards"] = run.guards
+	frappe.local.fcb_role_matrix_guards = None
 	_save_state(run.state, run.summary)
 	_clear_caches(run.touched)
 	if commit:
@@ -264,6 +301,8 @@ class _Run:
 		self.levels = {}
 		# DocTypes whose setters or permissions changed: their cached meta goes at the end
 		self.touched = set()
+		# parent -> rules for the saves of users who cannot write a hidden level (see guard_rows)
+		self.guards = {}
 
 	def warn(self, message):
 		self.summary["warnings"].append(message)
@@ -282,10 +321,19 @@ class _Run:
 
 	def apply_roles(self):
 		for role in self.matrix["roles"]:
-			if not frappe.db.exists("Role", role):
-				frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(
-					ignore_permissions=True
+			# a matrix role owns all its Custom DocPerm rows: a role that a DocType grants as standard
+			# (ERPNext's, HRMS's, an app's) would lose them
+			if frappe.db.exists("DocPerm", {"role": role}):
+				frappe.throw(
+					_("Matrice des rôles : {0} est un rôle standard, il ne peut pas en faire partie.").format(
+						role
+					),
+					title=_("Matrice invalide"),
 				)
+			if not frappe.db.exists("Role", role):
+				frappe.get_doc(
+					{"doctype": "Role", "role_name": role, "desk_access": 1, "is_custom": 1}
+				).insert(ignore_permissions=True)
 				self.summary["roles_created"] += 1
 
 	def apply_profiles(self):
@@ -342,6 +390,31 @@ class _Run:
 				self._check_level_free(parent, level, group.get("readers", {}))
 				for role, code in group.get("readers", {}).items():
 					self._add_reader(parent, role, level, code, by_name)
+				self._collect_guard(parent, level, group.get("guard", {}))
+
+	def _collect_guard(self, parent, level, guard):
+		"""The child tables of `parent` with fields hidden at `level`, and the group's rules."""
+		tables = {}
+		for df in frappe.get_meta(parent).get_table_fields():
+			child = frappe.get_meta(df.options)
+			# read-only ones too: some are fetched only when empty (a selling row's price_list_rate)
+			hidden = [
+				f.fieldname for f in child.fields if self.levels.get((child.name, f.fieldname)) == level
+			]
+			always = [f for f in guard.get("refetch_always", {}).get(child.name, []) if child.has_field(f)]
+			required = guard.get("submit_requires", {}).get(child.name)
+			link = guard.get("copy_from", {}).get(child.name)
+			if hidden or always or required:
+				tables[df.fieldname] = {
+					"fields": hidden,
+					"always": always,
+					"copy_from": link if link and child.has_field(link[0]) else None,
+					"submit_requires": required if required and child.has_field(required) else None,
+				}
+		if tables:
+			self.guards.setdefault(parent, []).append(
+				{"level": level, "row_keys": guard.get("row_keys", []), "tables": tables}
+			)
 
 	def _add_reader(self, parent, role, level, code, by_name):
 		if not frappe.db.exists("Role", role):
@@ -634,6 +707,7 @@ class _Run:
 			if not meta.issingle:
 				self.warn(f"settings: {doctype} is not a single DocType, skipped")
 				continue
+			changes = {}
 			for fieldname, value in values.items():
 				key = f"{doctype}.{fieldname}"
 				# a single synced as a fixture is rewritten at each migrate, and the fields its file
@@ -649,10 +723,15 @@ class _Run:
 					continue
 				current = frappe.db.get_single_value(doctype, fieldname, cache=False)
 				if _is_empty(current, df) and current != value:
-					frappe.db.set_single_value(doctype, fieldname, value)
-					self.summary["settings_set"] += 1
+					changes[fieldname] = value
 				if key not in applied:
 					applied.append(key)
+			if changes:
+				# through the document, so the settings' own validation and on_update run
+				doc = frappe.get_single(doctype)
+				doc.update(changes)
+				doc.save(ignore_permissions=True)
+				self.summary["settings_set"] += len(changes)
 
 	# helpers
 
@@ -731,7 +810,11 @@ def _load_state():
 				_("L'état enregistré de la matrice des rôles ({0}) est illisible.").format(_(STATE_DOCTYPE)),
 				title=_("État illisible"),
 			)
-	return {"settings": list(state.get("settings") or []), "granted": list(state.get("granted") or [])}
+	return {
+		"settings": list(state.get("settings") or []),
+		"granted": list(state.get("granted") or []),
+		"guards": dict(state.get("guards") or {}),
+	}
 
 
 def _save_state(state, summary):
@@ -760,3 +843,74 @@ def _clear_caches(doctypes=()):
 		frappe.clear_cache(doctype=doctype)
 	frappe.clear_cache()
 	frappe.db.after_commit.add(frappe.clear_cache)
+
+
+def guard_rows(doc, method=None):
+	"""before_validate of every DocType, with a cheap exit when the DocType has no rule.
+
+	Frappe resets the hidden fields of a saved document's child rows for a user who cannot write
+	their level, before validate: an existing row gets its saved values back, a new row the child
+	DocType's defaults (a rate of 0). For such a user, on a saved document, a new row or a row whose
+	key fields (`row_keys`: item, unit, warehouse...) changed gets its hidden fields copied
+	from the row it was made from (`copy_from`: link field and source child DocType, such as an
+	order line), or emptied so that the application fetches them again (price list, valuation)
+	instead of keeping 0 or another item's price. `refetch_always` fields are emptied on every row,
+	new documents included (a stock count's valuation, fetched again at posting). On submit, a row
+	without its `submit_requires` link is refused: the user would book an amount they cannot see.
+	"""
+	if doc.flags.ignore_permissions or frappe.flags.in_install or frappe.session.user == ADMINISTRATOR:
+		return
+	rules = _guards().get(doc.doctype)
+	if not rules:
+		return
+	writable = doc.get_permlevel_access("write")
+	before = None if doc.is_new() else doc.get_doc_before_save()
+	for rule in rules:
+		if rule["level"] in writable:
+			continue
+		for tablefield, table in rule["tables"].items():
+			old_rows = {row.name: row for row in before.get(tablefield)} if before else {}
+			for row in doc.get(tablefield):
+				for fieldname in table["always"]:
+					row.set(fieldname, None)
+				if before is None:
+					continue
+				old = old_rows.get(row.name)
+				if old is None or any(
+					old.get(key) != row.get(key) for key in rule["row_keys"] if row.meta.has_field(key)
+				):
+					_refill(row, table["fields"], table["copy_from"])
+			required = table["submit_requires"]
+			if required and doc._action == "submit":
+				for row in doc.get(tablefield):
+					if not row.get(required):
+						frappe.throw(
+							_(
+								"Ligne {0} : {1} est obligatoire pour valider, car vous ne voyez pas les "
+								"montants de cette ligne. Faites valider ce document par un utilisateur qui les voit."
+							).format(row.idx, _(row.meta.get_label(required))),
+							frappe.PermissionError,
+							title=_("Validation non autorisée"),
+						)
+
+
+def _refill(row, hidden, copy_from):
+	source = None
+	if copy_from and row.get(copy_from[0]):
+		fields = [f for f in hidden if frappe.get_meta(copy_from[1]).has_field(f)]
+		if fields:
+			source = frappe.db.get_value(copy_from[1], row.get(copy_from[0]), fields, as_dict=True)
+	for fieldname in hidden:
+		row.set(fieldname, source.get(fieldname) if source and fieldname in source else None)
+
+
+def _guards():
+	"""The guard rules saved by the last run, read once per request."""
+	guards = getattr(frappe.local, "fcb_role_matrix_guards", None)
+	if guards is None:
+		try:
+			guards = _load_state()["guards"]
+		except frappe.DoesNotExistError:
+			guards = {}  # before this app's migrate (no state DocType yet)
+		frappe.local.fcb_role_matrix_guards = guards
+	return guards

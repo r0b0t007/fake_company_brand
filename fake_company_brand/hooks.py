@@ -170,6 +170,13 @@ after_app_install = [
 # ---------------
 # Hook on document methods and events
 
+# CHW-110: saves by users who cannot write a hidden level (fake_company_brand.role_matrix.guard_rows).
+doc_events = {
+	"*": {
+		"before_validate": "fake_company_brand.role_matrix.guard_rows",
+	},
+}
+
 # doc_events = {
 # 	"*": {
 # 		"on_update": "method",
