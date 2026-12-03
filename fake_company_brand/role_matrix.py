@@ -8,8 +8,8 @@ An app declares one or more matrices in its hooks:
 After every migrate (and when an app that declares one is installed) the engine merges all the
 matrices of the installed apps and makes the site match them. A System Manager can run it again
 with `fake_company_brand.role_matrix.apply_role_matrix` (queued on the long worker). It is
-idempotent: a second run changes nothing. Everything happens in one transaction, committed at the
-end, then the caches are cleared. On a fresh site, run a migrate after installing the apps: the
+idempotent: a second run changes nothing. Everything happens in the caller's transaction (migrate,
+install or the background job commits it), then the caches are cleared. On a fresh site, run a migrate after installing the apps: the
 install hook runs before the installing app's fixtures are synced.
 
 Data format (every key optional; keys starting with "_" are notes and ignored)::
@@ -137,6 +137,7 @@ a managed DocType: change rights through the matrix, not Role Permission Manager
 """
 
 import json
+import os
 from collections import defaultdict
 
 import frappe
@@ -226,7 +227,13 @@ def load_matrices():
 
 def _load(app, entry):
 	if entry.endswith(".json"):
-		with open(frappe.get_app_path(app, *entry.split("/")), encoding="utf-8") as f:
+		# The path comes from an installed app's own hooks.py, never from a request; it must still
+		# stay inside that app's folder.
+		root = os.path.realpath(frappe.get_app_path(app))
+		path = os.path.realpath(os.path.join(root, *entry.split("/")))
+		if os.path.commonpath([root, path]) != root:
+			frappe.throw(_("Matrice des rôles {0} hors de l'application {1}").format(entry, app))
+		with open(path, encoding="utf-8") as f:  # nosemgrep: checked inside the app folder above
 			return json.load(f)
 	value = frappe.get_attr(entry)
 	return value() if callable(value) else value
@@ -295,8 +302,10 @@ def validate_matrix(matrix, source="matrix"):
 			fail(_("le rapport {0} cite des rôles hors matrice").format(report))
 
 
-def apply_matrices(matrices=None, commit=True):
-	"""Make the site match the matrices (all the installed apps' by default). Returns the summary."""
+def apply_matrices(matrices=None):
+	"""Make the site match the matrices (all the installed apps' by default). Returns the summary.
+	No commit here: migrate, app install and the background job each commit at their end, so a
+	failure later in an install rolls this back too."""
 	if matrices is None:
 		matrices = load_matrices()
 	if not matrices:
@@ -307,8 +316,6 @@ def apply_matrices(matrices=None, commit=True):
 	_forget_guards()
 	_save_state(run.state, run.summary)
 	_clear_caches(run.touched)
-	if commit:
-		frappe.db.commit()
 	_log(run.summary)
 	return run.summary
 

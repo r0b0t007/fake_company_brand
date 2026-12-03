@@ -24,7 +24,7 @@ def _uncached_meta():
 
 
 def _apply(matrix):
-	return apply_matrices([("test", matrix)], commit=False)
+	return apply_matrices([("test", matrix)])
 
 
 def _rows(doctype, role, level=None):
