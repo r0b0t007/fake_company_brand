@@ -1,0 +1,338 @@
+import frappe
+from frappe.permissions import setup_custom_perms
+from frappe.tests import IntegrationTestCase
+
+from fake_company_brand import role_matrix
+from fake_company_brand.role_matrix import MODULE, apply_matrices, child_table_parents
+
+SELLER = "_Test RM Vendeur"
+STORE = "_Test RM Magasin"
+OTHER = "_Test RM Autre"
+SELLER_USER = "_test_rm_vendeur@example.com"
+STORE_USER = "_test_rm_magasin@example.com"
+LEVEL = 7
+REPORT = "Addresses And Contacts"
+
+
+def _apply(matrix):
+	return apply_matrices([("test", matrix)], commit=False)
+
+
+def _rows(doctype, role, level=None):
+	filters = {"parent": doctype, "role": role}
+	if level is not None:
+		filters["permlevel"] = level
+	return frappe.get_all("Custom DocPerm", filters=filters, fields=["*"])
+
+
+def _insert_row(doctype, role, level=0, if_owner=0, **flags):
+	setup_custom_perms(doctype)
+	return (
+		frappe.get_doc(
+			{
+				"doctype": "Custom DocPerm",
+				"parent": doctype,
+				"parenttype": "DocType",
+				"parentfield": "permissions",
+				"role": role,
+				"permlevel": level,
+				"if_owner": if_owner,
+				**flags,
+			}
+		)
+		.insert(ignore_permissions=True)
+		.name
+	)
+
+
+def _make_user(email, *roles):
+	if not frappe.db.exists("User", email):
+		frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": email,
+				"first_name": "Test RM",
+				"send_welcome_email": 0,
+				"roles": [{"role": r} for r in roles],
+			}
+		).insert(ignore_permissions=True)
+	frappe.clear_cache(user=email)
+	return email
+
+
+def _ensure_role(role):
+	if not frappe.db.exists("Role", role):
+		frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(
+			ignore_permissions=True
+		)
+
+
+def _hidden_matrix():
+	return {
+		"roles": [SELLER, STORE],
+		"rights": {"Contact": {SELLER: "rw", STORE: "r"}, "Address": {SELLER: "r"}},
+		"hidden": [
+			{
+				"level": LEVEL,
+				"readers": {SELLER: "r", "System Manager": "rw"},
+				"fields": {"Dynamic Link": ["link_title"]},
+			}
+		],
+	}
+
+
+class TestRoleMatrix(IntegrationTestCase):
+	def setUp(self):
+		super().setUp()
+		_ensure_role(OTHER)
+
+	def tearDown(self):
+		frappe.db.rollback()
+		frappe.clear_cache()
+		super().tearDown()
+
+	def test_matrix_roles_get_exactly_their_rows(self):
+		_ensure_role(SELLER)
+		_ensure_role(STORE)
+		# a wrong row, a duplicate, an if-owner row and a row the matrix does not ask for
+		_insert_row("ToDo", SELLER, read=1, delete=1)
+		_insert_row("ToDo", SELLER, read=1)
+		_insert_row("ToDo", SELLER, if_owner=1, read=1)
+		_insert_row("Note", SELLER, read=1)
+
+		_apply({"roles": [SELLER, STORE], "rights": {"ToDo": {SELLER: "rwc", STORE: "r"}}})
+
+		rows = _rows("ToDo", SELLER)
+		self.assertEqual(len(rows), 1)
+		row = rows[0]
+		self.assertEqual(
+			(row.read, row.write, row.create, row.share, row.delete, row.report, row.if_owner),
+			(1, 1, 1, 1, 0, 1, 0),
+		)
+		self.assertEqual(row.submit, 0, "ToDo cannot be submitted")
+		self.assertFalse(_rows("Note", SELLER))
+		self.assertEqual(len(_rows("ToDo", STORE)), 1)
+
+		# taken out of the matrix: its rows go
+		_apply({"roles": [SELLER, STORE], "rights": {"ToDo": {SELLER: "rwc"}}})
+		self.assertFalse(_rows("ToDo", STORE))
+
+	def test_view_code_has_no_report_or_export(self):
+		_apply({"roles": [STORE], "rights": {"ToDo": {STORE: "v"}}})
+		row = _rows("ToDo", STORE)[0]
+		self.assertEqual((row.read, row.select, row.print, row.report, row.export), (1, 1, 1, 0, 0))
+
+		_apply({"roles": [STORE], "rights": {"ToDo": {STORE: "l"}}})
+		row = _rows("ToDo", STORE)[0]
+		self.assertEqual((row.read, row.select, row.print), (0, 1, 0))
+
+	def test_standard_rows_are_or_ed_in_and_never_removed(self):
+		setup_custom_perms("ToDo")
+		all_row = frappe.db.get_value("Custom DocPerm", {"parent": "ToDo", "role": "All", "permlevel": 0})
+		# as if ERPNext had granted more since the custom rows were copied
+		frappe.db.set_value("Custom DocPerm", all_row, {"write": 0, "delete": 0, "export": 1})
+		for name in frappe.get_all(
+			"Custom DocPerm", {"parent": "ToDo", "role": "System Manager"}, pluck="name"
+		):
+			frappe.delete_doc("Custom DocPerm", name, ignore_permissions=True, force=True)
+		site_row = _insert_row("ToDo", OTHER, read=1)
+
+		_apply({"roles": [SELLER], "rights": {"ToDo": {SELLER: "r"}}})
+
+		refreshed = frappe.get_doc("Custom DocPerm", all_row)
+		self.assertEqual((refreshed.write, refreshed.delete), (1, 1), "standard grants come back")
+		self.assertEqual(refreshed.export, 1, "a grant the site added is kept")
+		self.assertTrue(_rows("ToDo", "System Manager", 0), "a missing standard row is added")
+		self.assertTrue(frappe.db.exists("Custom DocPerm", site_row), "other roles' rows are kept")
+
+	def test_child_table_fields_open_on_every_parent(self):
+		self.assertTrue({"Contact", "Address"} <= set(child_table_parents("Dynamic Link")))
+		summary = _apply(_hidden_matrix())  # creates the roles
+		self.assertFalse([w for w in summary["warnings"] if "not found" in w])
+		seller = _make_user(SELLER_USER, SELLER)
+		store = _make_user(STORE_USER, STORE)
+
+		ps = frappe.db.get_value(
+			"Property Setter",
+			{"doc_type": "Dynamic Link", "field_name": "link_title", "property": "permlevel"},
+			["value", "module"],
+			as_dict=True,
+		)
+		self.assertEqual((int(ps.value), ps.module), (LEVEL, MODULE))
+		self.assertEqual(frappe.get_meta("Dynamic Link").get_field("link_title").permlevel, LEVEL)
+
+		for parent in ("Contact", "Address"):
+			self.assertEqual(len(_rows(parent, SELLER, LEVEL)), 1, parent)
+			self.assertIn(LEVEL, frappe.get_meta(parent).get_permlevel_access("read", user=seller), parent)
+			self.assertIn(
+				"link_title",
+				frappe.get_meta("Dynamic Link").get_permitted_fieldnames(parenttype=parent, user=seller),
+			)
+		# the store reads Contact, but is not a reader
+		self.assertFalse(_rows("Contact", STORE, LEVEL))
+		self.assertNotIn(LEVEL, frappe.get_meta("Contact").get_permlevel_access("read", user=store))
+		self.assertNotIn(
+			"link_title",
+			frappe.get_meta("Dynamic Link").get_permitted_fieldnames(parenttype="Contact", user=store),
+		)
+		# no level row where the reader cannot read the parent at all
+		self.assertFalse(_rows("Event", SELLER, LEVEL))
+		# a standard role reader gets its row where it reads the parent, remembered to undo it
+		self.assertEqual(_rows("Contact", "System Manager", LEVEL)[0].write, 1)
+		state = role_matrix._load_state()
+		self.assertIn(["Contact", "System Manager", LEVEL], state["granted"])
+
+		# the group goes: its setter and the rows it gave go with it
+		_apply({"roles": [SELLER, STORE], "rights": {"Contact": {SELLER: "rw"}}})
+		self.assertFalse(
+			frappe.db.exists(
+				"Property Setter", {"doc_type": "Dynamic Link", "field_name": "link_title", "module": MODULE}
+			)
+		)
+		self.assertFalse(_rows("Contact", SELLER, LEVEL))
+		self.assertFalse(_rows("Contact", "System Manager", LEVEL))
+		self.assertTrue(_rows("Contact", "System Manager", 0), "its level 0 row stays")
+
+	def test_reader_without_level_zero_is_reported(self):
+		summary = _apply(
+			{
+				"roles": [SELLER],
+				"rights": {},
+				"hidden": [{"level": LEVEL, "readers": {SELLER: "r"}, "fields": {"ToDo": ["description"]}}],
+			}
+		)
+		self.assertFalse(_rows("ToDo", SELLER, LEVEL))
+		self.assertEqual(summary["readers_without_level_0"], [f"{SELLER}: ToDo level {LEVEL}"])
+
+	def test_tables_are_never_hidden_and_helpers_take_computed_parent_fields(self):
+		if "erpnext" not in frappe.get_installed_apps():
+			self.skipTest("needs ERPNext DocTypes")
+		summary = _apply(
+			{
+				"roles": [SELLER],
+				"hidden": [
+					{
+						"level": LEVEL,
+						"readers": {},
+						"fields": {
+							"Delivery Note": ["taxes", "*currency"],
+							"Delivery Note Item": ["*currency"],
+							"Bin": ["*valuation"],
+							"Stock Ledger Entry": ["*valuation"],
+						},
+					}
+				],
+			}
+		)
+		self.assertTrue(any("is a table" in w for w in summary["warnings"]))
+
+		def level(doctype, fieldname):
+			return frappe.get_meta(doctype).get_field(fieldname).permlevel
+
+		self.assertEqual(level("Delivery Note", "taxes"), 0)
+		self.assertEqual(level("Delivery Note", "discount_amount"), 0, "an input field stays open")
+		self.assertEqual(level("Delivery Note", "grand_total"), LEVEL)
+		self.assertEqual(level("Delivery Note Item", "rate"), LEVEL, "child rows keep their values")
+		self.assertEqual(level("Bin", "valuation_rate"), LEVEL, "Float valuation fields count")
+		self.assertEqual(level("Bin", "stock_value"), LEVEL)
+		self.assertEqual(level("Bin", "actual_qty"), 0)
+		self.assertEqual(level("Stock Ledger Entry", "stock_queue"), LEVEL)
+
+	def test_first_group_keeps_a_field(self):
+		_apply(
+			{
+				"roles": [SELLER],
+				"hidden": [
+					{"level": LEVEL, "readers": {}, "fields": {"ToDo": ["description"]}},
+					{"level": LEVEL + 1, "readers": {}, "fields": {"ToDo": ["description"]}},
+				],
+			}
+		)
+		self.assertEqual(frappe.get_meta("ToDo").get_field("description").permlevel, LEVEL)
+
+	def test_report_roles_are_its_own_plus_the_matrix(self):
+		own = frappe.get_all("Has Role", {"parenttype": "Report", "parent": REPORT}, pluck="role")
+		self.assertTrue(own)
+		_ensure_role(SELLER)
+		for _i in range(2):
+			frappe.get_doc({"doctype": "Custom Role", "report": REPORT, "roles": [{"role": SELLER}]}).insert(
+				ignore_permissions=True
+			)
+
+		_apply({"roles": [SELLER], "reports": {REPORT: [SELLER]}})
+
+		names = frappe.get_all("Custom Role", {"report": REPORT}, pluck="name")
+		self.assertEqual(len(names), 1)
+		roles = [r.role for r in frappe.get_doc("Custom Role", names[0]).roles]
+		self.assertEqual(set(roles), {*own, SELLER})
+
+		# no longer listed: the matrix role leaves, the report's own roles stay
+		_apply({"roles": [SELLER], "reports": {}})
+		roles = [r.role for r in frappe.get_doc("Custom Role", names[0]).roles]
+		self.assertEqual(set(roles), set(own))
+
+	def test_settings_are_set_once_and_only_when_empty(self):
+		frappe.db.set_single_value("Website Settings", {"title_prefix": "", "app_name": "Déjà là"})
+		matrix = {
+			"settings": {
+				"Website Settings": {
+					"title_prefix": "_Test RM",
+					"app_name": "_Test RM",
+					"_test_rm_missing_field": "x",
+				}
+			}
+		}
+		summary = _apply(matrix)
+		self.assertEqual(frappe.db.get_single_value("Website Settings", "title_prefix"), "_Test RM")
+		self.assertEqual(frappe.db.get_single_value("Website Settings", "app_name"), "Déjà là")
+		self.assertEqual(summary["settings_pending"], 1)
+		state = role_matrix._load_state()
+		self.assertIn("Website Settings.title_prefix", state["settings"])
+		self.assertNotIn("Website Settings._test_rm_missing_field", state["settings"])
+
+		# a value cleared later by a user is left alone
+		frappe.db.set_single_value("Website Settings", "title_prefix", "")
+		_apply(matrix)
+		self.assertEqual(frappe.db.get_single_value("Website Settings", "title_prefix"), "")
+
+	def test_profiles_hold_exactly_their_roles(self):
+		_ensure_role(SELLER)
+		frappe.get_doc(
+			{"doctype": "Role Profile", "role_profile": SELLER, "roles": [{"role": OTHER}]}
+		).insert(ignore_permissions=True)
+		_apply({"roles": [SELLER, STORE], "profiles": {SELLER: [SELLER, STORE]}})
+		roles = [r.role for r in frappe.get_doc("Role Profile", SELLER).roles]
+		self.assertEqual(roles, [SELLER, STORE])
+
+	def test_second_run_changes_nothing(self):
+		matrix = _hidden_matrix()
+		matrix["rights"]["ToDo"] = "r"
+		matrix["reports"] = {REPORT: [SELLER]}
+		matrix["profiles"] = {SELLER: [SELLER]}
+		_apply(matrix)
+		summary = _apply(matrix)
+		changes = {
+			k: v for k, v in summary.items() if not isinstance(v, list) and k != "settings_pending" and v
+		}
+		self.assertEqual(changes, {})
+
+	def test_bad_data_stops_the_run(self):
+		for matrix in (
+			{"roles": [SELLER], "rights": {"ToDo": {SELLER: "rq"}}},
+			{"roles": [SELLER], "rights": {"ToDo": {STORE: "r"}}},
+			{"roles": [SELLER], "hidden": [{"level": 0, "fields": {}}]},
+			{"roles": [SELLER], "hidden": [{"level": 3, "fields": {"ToDo": ["*money"]}}]},
+			{"roles": [SELLER], "reports": {REPORT: [STORE]}},
+			{"roles": [SELLER], "unknown": {}},
+		):
+			with self.assertRaises(frappe.ValidationError, msg=str(matrix)):
+				_apply(matrix)
+
+	def test_rerun_is_for_system_managers_only(self):
+		_make_user(STORE_USER, STORE if frappe.db.exists("Role", STORE) else OTHER)
+		frappe.set_user(STORE_USER)
+		try:
+			with self.assertRaises(frappe.PermissionError):
+				role_matrix.apply_role_matrix()
+		finally:
+			frappe.set_user("Administrator")

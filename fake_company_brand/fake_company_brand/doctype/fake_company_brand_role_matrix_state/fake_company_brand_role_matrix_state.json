@@ -1,0 +1,43 @@
+{
+ "actions": [],
+ "creation": "2026-12-03 12:00:00",
+ "description": "Ce que le moteur de matrice des rôles a déjà appliqué (réglages posés une fois, droits ajoutés aux rôles standard) et le résumé de son dernier passage. Tenu par l'application, ne pas modifier.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "state",
+  "summary"
+ ],
+ "fields": [
+  {
+   "fieldname": "state",
+   "fieldtype": "Long Text",
+   "label": "État",
+   "read_only": 1
+  },
+  {
+   "fieldname": "summary",
+   "fieldtype": "Long Text",
+   "label": "Dernier passage",
+   "read_only": 1
+  }
+ ],
+ "hide_toolbar": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-03 12:00:00",
+ "modified_by": "Administrator",
+ "module": "Fake Company Brand",
+ "name": "Fake Company Brand Role Matrix State",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "role": "System Manager"
+  }
+ ],
+ "read_only": 1,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

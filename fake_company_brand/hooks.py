@@ -99,8 +99,12 @@ required_apps = []
 
 # before_install = "fake_company_brand.install.before_install"
 # CHW-386: Flow is shown or hidden from Fake Company Brand Settings (fake_company_brand.flow).
+# CHW-110: the role matrices that apps declare in a `role_matrix` hook (fake_company_brand.role_matrix).
 after_install = "fake_company_brand.flow.apply_flow_visibility"
-after_migrate = "fake_company_brand.flow.apply_flow_visibility"
+after_migrate = [
+	"fake_company_brand.flow.apply_flow_visibility",
+	"fake_company_brand.role_matrix.after_migrate",
+]
 
 # Uninstallation
 # ------------
@@ -114,7 +118,10 @@ before_uninstall = "fake_company_brand.flow.show_flow"
 # Name of the app being installed is passed as an argument
 
 # before_app_install = "fake_company_brand.utils.before_app_install"
-after_app_install = "fake_company_brand.flow.after_app_install"
+after_app_install = [
+	"fake_company_brand.flow.after_app_install",
+	"fake_company_brand.role_matrix.after_app_install",
+]
 
 # Integration Cleanup
 # -------------------
