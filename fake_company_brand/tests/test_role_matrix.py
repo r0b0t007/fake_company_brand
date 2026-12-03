@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.permissions import setup_custom_perms
 from frappe.tests import IntegrationTestCase
@@ -12,6 +14,13 @@ SELLER_USER = "_test_rm_vendeur@example.com"
 STORE_USER = "_test_rm_magasin@example.com"
 LEVEL = 7
 REPORT = "Addresses And Contacts"
+
+
+def _uncached_meta():
+	"""Read metadata from the database, not the shared cache: other processes of the bench (workers,
+	web) can cache the committed meta again between this transaction's changes and the reads."""
+	get_meta = frappe.get_meta
+	return patch("frappe.get_meta", lambda doctype, cached=True: get_meta(doctype, cached=False))
 
 
 def _apply(matrix):
@@ -85,6 +94,9 @@ class TestRoleMatrix(IntegrationTestCase):
 	def setUp(self):
 		super().setUp()
 		_ensure_role(OTHER)
+		meta = _uncached_meta()
+		meta.start()
+		self.addCleanup(meta.stop)
 
 	def tearDown(self):
 		frappe.db.rollback()
@@ -294,6 +306,32 @@ class TestRoleMatrix(IntegrationTestCase):
 		frappe.db.set_single_value("Website Settings", "title_prefix", "")
 		_apply(matrix)
 		self.assertEqual(frappe.db.get_single_value("Website Settings", "title_prefix"), "")
+
+	def test_settings_of_a_fixture_single_come_back_after_each_sync(self):
+		matrix = {"settings": {"Website Settings": {"title_prefix": "_Test RM"}}}
+		frappe.db.set_single_value("Website Settings", "title_prefix", "")
+		with patch.object(role_matrix, "_fixture_doctypes", return_value={"Website Settings"}):
+			_apply(matrix)
+			# the fixture sync rewrites the single without the field
+			frappe.db.set_single_value("Website Settings", "title_prefix", "")
+			_apply(matrix)
+			self.assertEqual(frappe.db.get_single_value("Website Settings", "title_prefix"), "_Test RM")
+			# a value the fixture carries is left alone
+			frappe.db.set_single_value("Website Settings", "title_prefix", "Autre")
+			_apply(matrix)
+			self.assertEqual(frappe.db.get_single_value("Website Settings", "title_prefix"), "Autre")
+
+	def test_other_roles_reading_a_hidden_level_are_reported(self):
+		_ensure_role(SELLER)
+		_insert_row("ToDo", OTHER, level=LEVEL, read=1)
+		summary = _apply(
+			{
+				"roles": [SELLER],
+				"rights": {"ToDo": {SELLER: "r"}},
+				"hidden": [{"level": LEVEL, "readers": {SELLER: "r"}, "fields": {"ToDo": ["description"]}}],
+			}
+		)
+		self.assertTrue(any(OTHER in w and "not readers" in w for w in summary["warnings"]))
 
 	def test_profiles_hold_exactly_their_roles(self):
 		_ensure_role(SELLER)

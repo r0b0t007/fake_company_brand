@@ -85,12 +85,23 @@ What the engine does, in order:
 6. Settings: each value is applied once, and only if the field is empty then (0 counts as empty
    for numbers and checks). Fields the site does not have yet are skipped and tried again at the
    next run. Applied keys are remembered in the state, so a value changed or cleared later by a
-   user is left alone.
+   user is left alone. Exception: a single DocType that an installed app syncs as a fixture is
+   rewritten at every migrate (fields missing from the file come back empty), so its values are
+   set again whenever they are empty.
 
-Known limits: the permlevel only guards fields. A whitelisted method that returns a hidden amount
-(ERPNext's `get_item_details` returns valuation_rate, `get_stock_balance_for` the valuation of a
-stock count line) or a report or number card that sums it still shows it to anyone allowed to call
-it: close those through report roles, number card roles or the matrix rights.
+Known limits: the permlevel only guards fields where Frappe filters them (forms, lists, reports,
+exports, standard and builder print formats). It does not cover:
+- a whitelisted method that returns a hidden amount (ERPNext's `get_item_details` returns
+  valuation_rate, `get_stock_balance_for` the valuation of a stock count line), or a report or
+  number card that sums it: close those through report roles, number card roles or the rights;
+- the version history sent with a form (`getdoc` docinfo): the raw before/after values of a
+  tracked DocType reach the browser, which only hides them on screen;
+- Jinja print formats (custom_format), which print what their template prints;
+- a saved draft edited by a user who cannot write the level: the hidden fields of its existing
+  child rows are put back to their saved values, so changing the item or unit of a row keeps the
+  old price. New documents and new rows of new documents are not affected.
+The refresh of standard rows (3.) also brings back a standard right that someone removed by hand on
+a managed DocType: change rights through the matrix, not Role Permission Manager.
 """
 
 import json
@@ -290,6 +301,10 @@ class _Run:
 			if doc.is_new() or [row.role for row in doc.roles] != roles:
 				doc.set("roles", [{"role": r} for r in roles])
 				doc.save(ignore_permissions=True)
+				# Role Profile queues its user sync on the long worker and locks itself until the job
+				# runs: sync here and unlock, so a migrate run again before the job does not fail
+				doc.update_all_users()
+				doc.unlock()
 				self.summary["profiles_saved"] += 1
 
 	# what the matrix asks for
@@ -324,7 +339,7 @@ class _Run:
 				else:
 					parents[doctype] = True
 			for parent, by_name in parents.items():
-				self._check_level_free(parent, level)
+				self._check_level_free(parent, level, group.get("readers", {}))
 				for role, code in group.get("readers", {}).items():
 					self._add_reader(parent, role, level, code, by_name)
 
@@ -373,9 +388,22 @@ class _Run:
 					names.append(spec)
 		return list(dict.fromkeys(names))
 
-	def _check_level_free(self, parent, level):
+	def _check_level_free(self, parent, level, readers):
 		if frappe.db.exists("DocPerm", {"parent": parent, "permlevel": level}):
 			self.warn(f"level {level} has standard rows on {parent}: their roles see the hidden fields")
+		others = (
+			set(
+				frappe.get_all(
+					"Custom DocPerm",
+					filters={"parent": parent, "permlevel": level, "read": 1},
+					pluck="role",
+				)
+			)
+			- set(readers)
+			- self.roles
+		)
+		if others:
+			self.warn(f"level {level} on {parent} is also read by {sorted(others)}, not readers")
 
 	# permissions
 
@@ -598,6 +626,7 @@ class _Run:
 
 	def apply_settings(self):
 		applied = self.state["settings"]
+		synced = _fixture_doctypes()
 		for doctype, values in self.matrix["settings"].items():
 			meta = self._meta(doctype)
 			if not meta:
@@ -607,7 +636,9 @@ class _Run:
 				continue
 			for fieldname, value in values.items():
 				key = f"{doctype}.{fieldname}"
-				if key in applied:
+				# a single synced as a fixture is rewritten at each migrate, and the fields its file
+				# does not carry come back empty: those are set again whenever they are empty
+				if key in applied and doctype not in synced:
 					continue
 				df = meta.get_field(fieldname)
 				if not df:
@@ -620,7 +651,8 @@ class _Run:
 				if _is_empty(current, df) and current != value:
 					frappe.db.set_single_value(doctype, fieldname, value)
 					self.summary["settings_set"] += 1
-				applied.append(key)
+				if key not in applied:
+					applied.append(key)
 
 	# helpers
 
@@ -660,6 +692,17 @@ def child_table_parents(child):
 		for parent in parents
 		if frappe.db.exists("DocType", parent) and not frappe.get_meta(parent).istable
 	)
+
+
+def _fixture_doctypes():
+	"""DocTypes that an installed app syncs as fixtures."""
+	doctypes = set()
+	for app in frappe.get_installed_apps():
+		for fixture in frappe.get_hooks("fixtures", app_name=app) or []:
+			doctypes.add(
+				fixture.get("dt") or fixture.get("doctype") if isinstance(fixture, dict) else fixture
+			)
+	return doctypes
 
 
 def _reads_level_zero(doctype, role):
