@@ -55,6 +55,7 @@ Where each value goes, and how:
 import hashlib
 import json
 import re
+from io import BytesIO
 
 import frappe
 from frappe import _
@@ -502,12 +503,12 @@ def _catalog_messages(apps, language):
 		path = get_mo_path(app, language.replace("-", "_"))
 		if not path.exists():
 			continue
-		with open(path, "rb") as f:
-			for message in read_mo(f):
-				if not message.id or not isinstance(message.id, str) or not message.string:
-					continue
-				context = message.context.decode() if isinstance(message.context, bytes) else message.context
-				out[(message.id, context or "")] = message.string
+		# the path is built from an installed app's folder and a language code, never from input
+		for message in read_mo(BytesIO(path.read_bytes())):
+			if not message.id or not isinstance(message.id, str) or not message.string:
+				continue
+			context = message.context.decode() if isinstance(message.context, bytes) else message.context
+			out[(message.id, context or "")] = message.string
 	return out
 
 
@@ -522,10 +523,9 @@ def _source_messages(apps):
 		path = get_pot_path(app)
 		if not path.exists():
 			continue
-		with open(path, "rb") as f:
-			for message in read_po(f):
-				if message.id and isinstance(message.id, str) and MAKER_IN_TEXT.search(message.id):
-					out.add((message.id, message.context or ""))
+		for message in read_po(BytesIO(path.read_bytes())):
+			if message.id and isinstance(message.id, str) and MAKER_IN_TEXT.search(message.id):
+				out.add((message.id, message.context or ""))
 	return out
 
 

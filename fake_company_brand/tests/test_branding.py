@@ -1,4 +1,7 @@
+from unittest.mock import patch
+
 import frappe
+from frappe.gettext.translate import get_mo_path
 from frappe.tests import IntegrationTestCase
 from frappe.utils.jinja import get_email_from_template
 
@@ -11,6 +14,37 @@ LOGO = "/assets/fake_company_brand/test/logo.svg"
 LOGO_DARK = "/assets/fake_company_brand/test/logo-dark.svg"
 MARK = "/assets/fake_company_brand/test/mark.svg"
 FAVICON = "/assets/fake_company_brand/test/favicon.png"
+# A small known catalog, so the tests do not depend on the site's compiled translations (a CI
+# site has none): a field help whose French text names the product, a message that names it only
+# in French, a bare app name the About dialog credits, and an offer of another product.
+MAINTAIN_STOCK = (
+	"ERPNext will make a stock ledger entry for each transaction of this item. "
+	"Keep unchecked for non-stock or service items."
+)
+INSIGHTS_OFFER = "ERPNext and Frappe HR dashboards have new versions built with Insights."
+FAKE_SOURCES = {
+	(MAINTAIN_STOCK, ""),
+	("ERPNext Settings", ""),
+	("Get to know ERPNext", ""),
+	("ERPNext", ""),
+	("Frappe HR", ""),
+	(INSIGHTS_OFFER, ""),
+}
+FAKE_FRENCH = {
+	(MAINTAIN_STOCK, ""): "ERPNext créera une écriture du grand livre de stock pour chaque transaction.",
+	("ERPNext Settings", ""): "Paramètres ERPNext",
+	("Dock layer", "Brand Test"): "Couche du dock ERPNext",
+	("ERPNext", ""): "ERPNext",
+	(INSIGHTS_OFFER, ""): "Les tableaux de bord ERPNext ont une version Insights.",
+}
+REAL_CATALOG_MESSAGES = branding._catalog_messages
+REAL_SOURCE_MESSAGES = branding._source_messages
+
+
+def _fake_catalog(apps, language):
+	return dict(FAKE_FRENCH) if language == "fr" else {}
+
+
 STORED = [(doctype, fieldname) for doctype, fieldname in branding.STORED_FIELDS]
 
 
@@ -74,6 +108,13 @@ class TestBranding(IntegrationTestCase):
 	def setUp(self):
 		super().setUp()
 		frappe.set_user("Administrator")
+		for name, fake in (
+			("_catalog_messages", _fake_catalog),
+			("_source_messages", lambda apps: set(FAKE_SOURCES)),
+		):
+			patcher = patch.object(branding, name, fake)
+			patcher.start()
+			self.addCleanup(patcher.stop)
 		settings = frappe.get_single(SETTINGS)
 		self.saved = {field: settings.get(field) for field in branding.BRAND_FIELDS}
 		self.saved["masquer_powered_by"] = settings.masquer_powered_by
@@ -186,46 +227,64 @@ class TestBranding(IntegrationTestCase):
 		self.assertEqual((apps[0]["app_title"], apps[0]["app_logo_url"]), (NAME, MARK))
 
 	def test_translations_created_then_removed(self):
-		# the site language, French here: its stock translation with the brand name
+		# the site language, French here: its catalog text with the brand name
 		site_language = frappe.db.get_single_value("System Settings", "language")
 		frappe.db.set_single_value("System Settings", "language", "fr")
 		self.addCleanup(frappe.db.set_single_value, "System Settings", "language", site_language)
-		language = "fr"
 		_set_brand(nom_application=NAME)
-		translations = {(t.language, t.source_text): t.translated_text for t in _our_translations()}
-		# a field help whose French translation names the product (Item, "Maintain Stock")
-		maintain_stock = (
-			"ERPNext will make a stock ledger entry for each transaction of this item. "
-			"Keep unchecked for non-stock or service items."
+		translations = {
+			(t.language, t.source_text, t.context or ""): t.translated_text for t in _our_translations()
+		}
+		self.assertEqual(
+			translations[("fr", MAINTAIN_STOCK, "")],
+			f"{NAME} créera une écriture du grand livre de stock pour chaque transaction.",
 		)
-		self.assertTrue(translations[(language, maintain_stock)].startswith(f"{NAME} créera une écriture"))
-		self.assertTrue(translations[("en", maintain_stock)].startswith(f"{NAME} will make a stock"))
-		self.assertTrue(frappe._(maintain_stock, lang="fr").startswith(f"{NAME} créera"))
-		# offers of other products are left alone
-		self.assertFalse([key for key in translations if "Insights" in key[1]])
+		self.assertTrue(translations[("en", MAINTAIN_STOCK, "")].startswith(f"{NAME} will make a stock"))
+		self.assertEqual(translations[("fr", "ERPNext Settings", "")], f"Paramètres {NAME}")
+		self.assertEqual(translations[("en", "Get to know ERPNext", "")], f"Get to know {NAME}")
+		# untranslated in French: the English source with the brand name
+		self.assertEqual(translations[("fr", "Get to know ERPNext", "")], f"Get to know {NAME}")
+		# named only in the French text, with its context
+		self.assertEqual(translations[("fr", "Dock layer", "Brand Test")], f"Couche du dock {NAME}")
+		# the bare app names keep their own (the About dialog credits them), offers stay as they are
+		for source in ("ERPNext", "Frappe HR", INSIGHTS_OFFER):
+			for language in ("fr", "en"):
+				self.assertNotIn((language, source, ""), translations)
+		self.assertTrue(frappe._(MAINTAIN_STOCK, lang="fr").startswith(f"{NAME} créera"))
+
 		# a second apply changes nothing
 		before = _our_translations()
 		branding.apply_branding()
 		self.assertEqual(_our_translations(), before)
-		self.assertEqual(translations[("en", "ERPNext Settings")], f"{NAME} Settings")
-		self.assertEqual(translations[("en", "Get to know ERPNext")], f"Get to know {NAME}")
-		# the bare app names keep their own: the About dialog credits them (CHW-82)
-		self.assertNotIn(("en", "ERPNext"), translations)
-		self.assertIn((language, "ERPNext Settings"), translations)
-		self.assertEqual(translations[(language, "ERPNext Settings")], f"Paramètres {NAME}")
-		self.assertEqual(frappe._("ERPNext Settings", lang="en"), f"{NAME} Settings")
 
 		# a new name replaces the texts
 		_set_brand(nom_application="Autre Produit")
 		self.assertEqual(
 			frappe.db.get_value(
-				"Translation", {"language": "en", "source_text": "ERPNext Settings"}, "translated_text"
+				"Translation", {"language": "fr", "source_text": "ERPNext Settings"}, "translated_text"
 			),
-			"Autre Produit Settings",
+			"Paramètres Autre Produit",
 		)
 
+		# cleared: every record goes
 		_set_brand()
 		self.assertEqual(_our_translations(), self.stock_translations)
+
+	def test_real_catalogs_brand_the_maintain_stock_help(self):
+		"""On a site with compiled French catalogs (a CI site has none): Item "Maintain Stock"."""
+		if "erpnext" not in frappe.get_installed_apps() or not get_mo_path("erpnext", "fr").exists():
+			self.skipTest("no compiled French catalog for erpnext on this site")
+		site_language = frappe.db.get_single_value("System Settings", "language")
+		frappe.db.set_single_value("System Settings", "language", "fr")
+		self.addCleanup(frappe.db.set_single_value, "System Settings", "language", site_language)
+		real = (
+			patch.object(branding, "_catalog_messages", REAL_CATALOG_MESSAGES),
+			patch.object(branding, "_source_messages", REAL_SOURCE_MESSAGES),
+		)
+		with real[0], real[1]:
+			_set_brand(nom_application=NAME)
+			self.assertTrue(frappe._(MAINTAIN_STOCK, lang="fr").startswith(f"{NAME} créera une écriture"))
+			_set_brand()
 
 	def test_a_translation_of_the_site_is_left_alone(self):
 		site = frappe.get_doc(
