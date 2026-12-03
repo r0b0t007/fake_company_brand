@@ -37,7 +37,9 @@ required_apps = []
 
 # include js, css files in header of desk.html
 # app_include_css = "/assets/fake_company_brand/css/fake_company_brand.css"
-# app_include_js = "/assets/fake_company_brand/js/fake_company_brand.js"
+# CHW-123: the brand's app name at the end of the desk's tab titles. The brand stylesheet is added
+# per request (fake_company_brand.branding.update_website_context), with its version in the link.
+app_include_js = "fake_company_brand.bundle.js"
 
 # include js, css files in header of web template
 # web_include_css = "/assets/fake_company_brand/css/fake_company_brand.css"
@@ -88,11 +90,14 @@ required_apps = []
 # Jinja
 # ----------
 
-# add methods and filters to jinja environment
-# jinja = {
-# 	"methods": "fake_company_brand.utils.jinja_methods",
-# 	"filters": "fake_company_brand.utils.jinja_filters"
-# }
+# CHW-123: the brand e-mail footer, read by templates/emails/email_footer.html
+jinja = {"methods": ["fake_company_brand.branding.fcb_brand_email_footer"]}
+
+# CHW-123: per-tenant branding from Fake Company Brand Settings (fake_company_brand.branding).
+# The desk boot (app tiles, dock mark, help menu) and the pages of the website router (desk shell,
+# login, website: app name, favicon, splash, login logo and texts, brand stylesheet).
+extend_bootinfo = "fake_company_brand.branding.extend_bootinfo"
+update_website_context = "fake_company_brand.branding.update_website_context"
 
 # Installation
 # ------------
@@ -100,16 +105,24 @@ required_apps = []
 # before_install = "fake_company_brand.install.before_install"
 # CHW-386: Flow is shown or hidden from Fake Company Brand Settings (fake_company_brand.flow).
 # CHW-110: the role matrices that apps declare in a `role_matrix` hook (fake_company_brand.role_matrix).
-after_install = "fake_company_brand.flow.apply_flow_visibility"
+# CHW-123: Frappe's stored settings and the translations that carry the brand (fake_company_brand.branding).
+after_install = [
+	"fake_company_brand.flow.apply_flow_visibility",
+	"fake_company_brand.branding.apply_branding",
+]
 after_migrate = [
 	"fake_company_brand.flow.apply_flow_visibility",
 	"fake_company_brand.role_matrix.after_migrate",
+	"fake_company_brand.branding.apply_branding",
 ]
 
 # Uninstallation
 # ------------
 
-before_uninstall = "fake_company_brand.flow.show_flow"
+before_uninstall = [
+	"fake_company_brand.flow.show_flow",
+	"fake_company_brand.branding.remove_branding",
+]
 # after_uninstall = "fake_company_brand.uninstall.after_uninstall"
 
 # Integration Setup
@@ -121,6 +134,7 @@ before_uninstall = "fake_company_brand.flow.show_flow"
 after_app_install = [
 	"fake_company_brand.flow.after_app_install",
 	"fake_company_brand.role_matrix.after_app_install",
+	"fake_company_brand.branding.after_app_install",
 ]
 
 # Integration Cleanup

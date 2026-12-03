@@ -1,0 +1,8 @@
+{#- Fake Company Brand (CHW-123): Frappe's e-mail footer, with the brand footer in place of the
+    apps' standard lines ("Sent via ERPNext"). Without a brand footer, or with the standard footer
+    disabled in System Settings (no default_mail_footer), Frappe's footer as it is. -#}
+{%- set brand_footer = fcb_brand_email_footer() if fcb_brand_email_footer is defined else None -%}
+{%- if brand_footer and default_mail_footer -%}
+{%- set default_mail_footer = [brand_footer] -%}
+{%- endif -%}
+{% include "frappe/templates/emails/email_footer.html" %}

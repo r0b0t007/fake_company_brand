@@ -1,0 +1,36 @@
+{
+ "actions": [],
+ "creation": "2026-12-03 18:00:00",
+ "description": "Ce que la marque a écrit dans les paramètres de Frappe (nom, logos, traductions), pour pouvoir le rétablir. Tenu par l'application, ne pas modifier.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "state"
+ ],
+ "fields": [
+  {
+   "fieldname": "state",
+   "fieldtype": "Long Text",
+   "label": "État",
+   "read_only": 1
+  }
+ ],
+ "hide_toolbar": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-03 18:00:00",
+ "modified_by": "Administrator",
+ "module": "Fake Company Brand",
+ "name": "Fake Company Brand Branding State",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "role": "System Manager"
+  }
+ ],
+ "read_only": 1,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
