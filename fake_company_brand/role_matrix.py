@@ -47,7 +47,7 @@ Data format (every key optional; keys starting with "_" are notes and ignored)::
 
 Rights codes (level 0): r = read, report, print, email, select, export; v = read, select, print
 (no report or export: list and report views stay closed); l = select only (picked in a link
-field, never opened); w = write; c = create and share;
+field, never opened); w = write; c = create and share; i = import (Data Import);
 s = submit; x = cancel and amend; d = delete. Submit, cancel and amend are dropped on a DocType that
 cannot be submitted. Reader codes (hidden levels): r = read, w = write.
 
@@ -159,6 +159,7 @@ CODES = {
 	"l": ("select",),
 	"w": ("write",),
 	"c": ("create", "share"),
+	"i": ("import",),
 	"s": ("submit",),
 	"x": ("cancel", "amend"),
 	"d": ("delete",),
