@@ -233,8 +233,7 @@ def _load(app, entry):
 		path = os.path.realpath(os.path.join(root, *entry.split("/")))
 		if os.path.commonpath([root, path]) != root:
 			frappe.throw(_("Matrice des rôles {0} hors de l'application {1}").format(entry, app))
-		with open(path, encoding="utf-8") as f:  # nosemgrep: checked inside the app folder above
-			return json.load(f)
+		return frappe.get_file_json(path)
 	value = frappe.get_attr(entry)
 	return value() if callable(value) else value
 
