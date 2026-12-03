@@ -404,6 +404,46 @@ class TestRoleMatrix(IntegrationTestCase):
 		finally:
 			frappe.set_user("Administrator")
 
+	def test_guard_runs_on_a_real_save_for_restricted_users_only(self):
+		_apply(
+			{
+				"roles": [SELLER, STORE],
+				"rights": {"Contact": {SELLER: "rwc", STORE: "rwc"}},
+				"hidden": [
+					{
+						"level": LEVEL,
+						"readers": {SELLER: "rw"},
+						"fields": {"Contact Phone": ["is_primary_phone"]},
+						"guard": {
+							# a phone row needs a contact of that first name: a rule only a save can show
+							"require_existing": {
+								"Contact Phone": {"doctype": "Contact", "match": {"first_name": "phone"}}
+							}
+						},
+					}
+				],
+			}
+		)
+		contact = frappe.get_doc({"doctype": "Contact", "first_name": "_Test RM Sauvegarde"}).insert(
+			ignore_permissions=True
+		)
+		try:
+			for user, refused in (
+				(_make_user(STORE_USER, STORE), True),
+				(_make_user(SELLER_USER, SELLER), False),
+			):
+				frappe.set_user(user)
+				doc = frappe.get_doc("Contact", contact.name)
+				doc.append("phone_nos", {"phone": "0600000077"})
+				if refused:
+					with self.assertRaises(frappe.PermissionError):
+						doc.save()
+				else:
+					doc.save()
+					self.assertEqual(len(doc.phone_nos), 1)
+		finally:
+			frappe.set_user("Administrator")
+
 	def test_profiles_hold_exactly_their_roles(self):
 		_ensure_role(SELLER)
 		frappe.get_doc(

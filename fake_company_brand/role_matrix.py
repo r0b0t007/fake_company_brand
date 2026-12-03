@@ -27,8 +27,15 @@ Data format (every key optional; keys starting with "_" are notes and ignored)::
                 "readers": {"Patron": "rw", "System Manager": "rw"},
                 "fields": {"Item": ["valuation_rate"], "Delivery Note Item": ["*valuation"]},
                 "guard": {  # optional, see guard_rows
-                    "row_keys": ["item_code", "uom", "warehouse"],
-                    "copy_from": {"Delivery Note Item": ["so_detail", "Sales Order Item"]},
+                    "row_keys": ["item_code", "uom", "conversion_factor"],
+                    "copy_from": {
+                        "Delivery Note Item": {
+                            "link": "so_detail",
+                            "from": "Sales Order Item",
+                            "parent_field": "against_sales_order",
+                        }
+                    },
+                    "same_as_source": ["uom", "conversion_factor"],
                     "refetch_always": {"Stock Reconciliation Item": ["valuation_rate"]},
                     "submit_requires": {"Purchase Receipt Item": "purchase_order_item"},
                 },
@@ -83,9 +90,11 @@ What the engine does, in order:
      they type or what a mapping filled in (fine for Item.valuation_rate, wrong for a discount);
    - hide amounts inside child tables instead, input fields included (rates): the engine's
      `guard_rows` (before_validate) then handles the saved-document cases for the users who cannot
-     write the level: it copies a new or re-keyed row's hidden fields from the row it was made from
-     or empties them so the application fetches them again, empties `refetch_always` fields, and
-     refuses a submit without the `submit_requires` link. The rules are saved in the state;
+     write the level (rules and their data in `guard_rows`): a new or re-keyed row gets its price
+     inputs from the line it was made from and the other hidden fields emptied so the application
+     fetches them again; a unit that differs from the source line, a row with no history, a submit
+     without its source link, and header or tax rows that differ from the source documents are
+     refused. The rules are saved in the state;
    - a child field's level is checked against the
      parent's permissions, and a child table can belong to many parents (Sales Taxes and Charges:
      Quotation, Sales Order, Delivery Note, Sales Invoice, POS Invoice and its template). The
@@ -119,7 +128,10 @@ exports, standard and builder print formats). It does not cover:
   back to the browser with its values, hidden ones included: stripping them would make the
   application fetch list prices instead of the order's;
 - a saved draft edited by a user who cannot write the level: covered by `guard_rows` only for the
-  row keys, links and fields the data lists.
+  row keys, links and fields the data lists;
+- a document created in one call (REST, Data Import) by a user who cannot write the level: Frappe
+  keeps the hidden child values it was sent with, and the guard only empties the
+  `refetch_always` fields and applies its refusals (unit, source lock, existing record).
 The refresh of standard rows (3.) also brings back a standard right that someone removed by hand on
 a managed DocType: change rights through the matrix, not Role Permission Manager.
 """
@@ -131,7 +143,8 @@ import frappe
 from frappe import _
 from frappe.model import no_value_fields, table_fields
 from frappe.permissions import setup_custom_perms
-from frappe.utils import cint
+from frappe.utils import cint, cstr, flt
+from frappe.utils.caching import request_cache
 
 HOOK = "role_matrix"
 MODULE = "Fake Company Brand"
@@ -154,7 +167,26 @@ SUBMIT_RIGHTS = ("submit", "cancel", "amend")
 HELPERS = ("*currency", "*valuation")
 VALUATION_MARKERS = ("valuation", "incoming_rate", "outgoing_rate", "stock_value", "stock_queue")
 NUMBER_TYPES = ("Check", "Int", "Float", "Currency", "Percent")
-GUARD_KEYS = ("row_keys", "copy_from", "refetch_always", "submit_requires")
+GUARD_KEYS = (
+	"row_keys",
+	"copy_from",
+	"copy_fields",
+	"same_as_source",
+	"refetch_always",
+	"submit_requires",
+	"require_existing",
+	"source_lock",
+)
+# what the guard copies from a row's source line: the price inputs; the rest is fetched again
+COPY_FIELDS = (
+	"rate",
+	"price_list_rate",
+	"discount_percentage",
+	"discount_amount",
+	"rate_with_margin",
+	"margin_type",
+	"margin_rate_or_amount",
+)
 # roles every user or the system holds: a matrix role owns all its rows, these cannot be owned
 RESERVED_ROLES = ("Administrator", "Guest", "All", "Desk User", "System Manager")
 
@@ -272,7 +304,7 @@ def apply_matrices(matrices=None, commit=True):
 	run = _Run(merge_matrices(matrices), _load_state())
 	run.apply()
 	run.state["guards"] = run.guards
-	frappe.local.fcb_role_matrix_guards = None
+	_forget_guards()
 	_save_state(run.state, run.summary)
 	_clear_caches(run.touched)
 	if commit:
@@ -393,7 +425,8 @@ class _Run:
 				self._collect_guard(parent, level, group.get("guard", {}))
 
 	def _collect_guard(self, parent, level, guard):
-		"""The child tables of `parent` with fields hidden at `level`, and the group's rules."""
+		"""Compile the group's guard data for `parent`: its child tables with fields hidden at
+		`level` (or a rule of their own), and its source lock."""
 		tables = {}
 		for df in frappe.get_meta(parent).get_table_fields():
 			child = frappe.get_meta(df.options)
@@ -403,18 +436,28 @@ class _Run:
 			]
 			always = [f for f in guard.get("refetch_always", {}).get(child.name, []) if child.has_field(f)]
 			required = guard.get("submit_requires", {}).get(child.name)
-			link = guard.get("copy_from", {}).get(child.name)
-			if hidden or always or required:
-				tables[df.fieldname] = {
-					"fields": hidden,
-					"always": always,
-					"copy_from": link if link and child.has_field(link[0]) else None,
-					"submit_requires": required if required and child.has_field(required) else None,
-				}
-		if tables:
-			self.guards.setdefault(parent, []).append(
-				{"level": level, "row_keys": guard.get("row_keys", []), "tables": tables}
-			)
+			existing = guard.get("require_existing", {}).get(child.name)
+			source = _source_spec(guard.get("copy_from", {}).get(child.name))
+			if source and not child.has_field(source["link"]):
+				source = None
+			if not (hidden or always or required or existing):
+				continue
+			keys = guard.get("row_keys", [])
+			if isinstance(keys, dict):
+				keys = keys.get(child.name, [])
+			tables[df.fieldname] = {
+				"fields": hidden,
+				"row_keys": [k for k in keys if child.has_field(k)],
+				"always": always,
+				"copy_from": source,
+				"copy_fields": guard.get("copy_fields", list(COPY_FIELDS)),
+				"same_as_source": [f for f in guard.get("same_as_source", []) if child.has_field(f)],
+				"submit_requires": required if required and child.has_field(required) else None,
+				"require_existing": existing,
+			}
+		lock = guard.get("source_lock", {}).get(parent)
+		if tables or lock:
+			self.guards.setdefault(parent, []).append({"level": level, "tables": tables, "source_lock": lock})
 
 	def _add_reader(self, parent, role, level, code, by_name):
 		if not frappe.db.exists("Role", role):
@@ -848,15 +891,29 @@ def _clear_caches(doctypes=()):
 def guard_rows(doc, method=None):
 	"""before_validate of every DocType, with a cheap exit when the DocType has no rule.
 
-	Frappe resets the hidden fields of a saved document's child rows for a user who cannot write
-	their level, before validate: an existing row gets its saved values back, a new row the child
-	DocType's defaults (a rate of 0). For such a user, on a saved document, a new row or a row whose
-	key fields (`row_keys`: item, unit, warehouse...) changed gets its hidden fields copied
-	from the row it was made from (`copy_from`: link field and source child DocType, such as an
-	order line), or emptied so that the application fetches them again (price list, valuation)
-	instead of keeping 0 or another item's price. `refetch_always` fields are emptied on every row,
-	new documents included (a stock count's valuation, fetched again at posting). On submit, a row
-	without its `submit_requires` link is refused: the user would book an amount they cannot see.
+	For a user who cannot write a hidden level, Frappe resets that level's fields of a saved
+	document's child rows before validate: an existing row gets its saved values back, a new row
+	the child DocType's defaults (a rate of 0). For such a user, the rules of the group's `guard`:
+
+	- `row_keys` (a list, or {child DocType: list}): on a saved document, a new row, or a row
+	  whose keys changed (item, unit, conversion factor), gets its hidden fields emptied so that
+	  the application fetches them again (price list, valuation), except the `copy_fields`
+	  (default: the price inputs of COPY_FIELDS) that are copied from its source line;
+	- `copy_from` {child: {"link", "from", "parent_field"}} (or [link, from]): the source line,
+	  read only when its document is submitted and, with `parent_field`, is the one the row names;
+	- `same_as_source`: fields (unit, conversion factor) that must equal the source line's, or the
+	  copied rate would apply to another unit;
+	- `refetch_always` {child: [fields]}: emptied on every row, new documents included;
+	- `submit_requires` {child: link}: a row without it cannot be submitted;
+	- `require_existing` {child: {"doctype", "match": {field: row field}, "filters"}}: a row with no
+	  such record is refused (a stock count line with no stock history: openings are the owner's);
+	- `source_lock` {parent: {"rows": [table, link], "from", "fields", "tables", "unless"}}: the
+	  parent `fields` and the `tables` rows must be those of the source documents the rows link to,
+	  and empty when there is none (`unless` {field: other}: skip a field when the source sets the
+	  other one, such as a discount amount computed from a percentage).
+
+	Not covered: a document created in one call (REST, Data Import) by such a user keeps the hidden
+	child values it was sent with, except the `refetch_always` fields.
 	"""
 	if doc.flags.ignore_permissions or frappe.flags.in_install or frappe.session.user == ADMINISTRATOR:
 		return
@@ -869,48 +926,178 @@ def guard_rows(doc, method=None):
 		if rule["level"] in writable:
 			continue
 		for tablefield, table in rule["tables"].items():
-			old_rows = {row.name: row for row in before.get(tablefield)} if before else {}
-			for row in doc.get(tablefield):
-				for fieldname in table["always"]:
-					row.set(fieldname, None)
-				if before is None:
-					continue
-				old = old_rows.get(row.name)
-				if old is None or any(
-					old.get(key) != row.get(key) for key in rule["row_keys"] if row.meta.has_field(key)
-				):
-					_refill(row, table["fields"], table["copy_from"])
-			required = table["submit_requires"]
-			if required and doc._action == "submit":
-				for row in doc.get(tablefield):
-					if not row.get(required):
-						frappe.throw(
-							_(
-								"Ligne {0} : {1} est obligatoire pour valider, car vous ne voyez pas les "
-								"montants de cette ligne. Faites valider ce document par un utilisateur qui les voit."
-							).format(row.idx, _(row.meta.get_label(required))),
-							frappe.PermissionError,
-							title=_("Validation non autorisée"),
-						)
+			_guard_table(doc, before, tablefield, table)
+		if rule.get("source_lock"):
+			_check_source_lock(doc, rule["source_lock"])
 
 
-def _refill(row, hidden, copy_from):
-	source = None
-	if copy_from and row.get(copy_from[0]):
-		fields = [f for f in hidden if frappe.get_meta(copy_from[1]).has_field(f)]
-		if fields:
-			source = frappe.db.get_value(copy_from[1], row.get(copy_from[0]), fields, as_dict=True)
-	for fieldname in hidden:
-		row.set(fieldname, source.get(fieldname) if source and fieldname in source else None)
+def _guard_table(doc, before, tablefield, table):
+	old_rows = {row.name: row for row in before.get(tablefield)} if before else {}
+	for row in doc.get(tablefield):
+		for fieldname in table["always"]:
+			row.set(fieldname, None)
+		source = _source_line(row, table["copy_from"]) if table["copy_from"] else None
+		for fieldname in table["same_as_source"]:
+			if source and _norm(row, fieldname, row.get(fieldname)) != _norm(
+				row, fieldname, source.get(fieldname)
+			):
+				frappe.throw(
+					_(
+						"Ligne {0} : {1} doit rester celui de la ligne d'origine ({2}). Changez-le sur la "
+						"commande, ou demandez à un utilisateur qui voit les montants."
+					).format(row.idx, _(row.meta.get_label(fieldname)), source.get(fieldname)),
+					frappe.PermissionError,
+					title=_("Modification non autorisée"),
+				)
+		if table["require_existing"]:
+			_check_existing(row, table["require_existing"])
+		if before is None:
+			continue
+		old = old_rows.get(row.name)
+		if old is None or any(
+			_norm(row, key, old.get(key)) != _norm(row, key, row.get(key)) for key in table["row_keys"]
+		):
+			for fieldname in table["fields"]:
+				copied = source and fieldname in table["copy_fields"] and fieldname in source
+				row.set(fieldname, source.get(fieldname) if copied else None)
+	required = table["submit_requires"]
+	if required and doc._action == "submit":
+		for row in doc.get(tablefield):
+			if not row.get(required):
+				frappe.throw(
+					_(
+						"Ligne {0} : {1} est obligatoire pour valider, car vous ne voyez pas les "
+						"montants de cette ligne. Faites valider ce document par un utilisateur qui les voit."
+					).format(row.idx, _(row.meta.get_label(required))),
+					frappe.PermissionError,
+					title=_("Validation non autorisée"),
+				)
+
+
+def _source_spec(spec):
+	if not spec:
+		return None
+	if isinstance(spec, list | tuple):
+		return {"link": spec[0], "from": spec[1], "parent_field": None}
+	return {"link": spec["link"], "from": spec["from"], "parent_field": spec.get("parent_field")}
+
+
+def _source_line(row, spec):
+	"""The submitted line `row` was made from, as a dict, or None."""
+	name = row.get(spec["link"])
+	if not name:
+		return None
+	line = frappe.db.get_value(spec["from"], name, ["*"], as_dict=True)
+	if not line or line.get("docstatus") != 1:
+		return None
+	if (
+		spec["parent_field"]
+		and row.get(spec["parent_field"])
+		and line.parent != row.get(spec["parent_field"])
+	):
+		return None
+	return line
+
+
+def _check_existing(row, spec):
+	filters = {target: row.get(field) for target, field in spec["match"].items()}
+	filters.update(spec.get("filters") or {})
+	if not frappe.db.exists(spec["doctype"], filters):
+		frappe.throw(
+			_(
+				"Ligne {0} : rien n'existe encore pour cette ligne ({1}). Une ouverture se fait par un "
+				"utilisateur qui voit les coûts."
+			).format(row.idx, ", ".join(str(v) for v in filters.values() if v)),
+			frappe.PermissionError,
+			title=_("Ligne non autorisée"),
+		)
+
+
+def _check_source_lock(doc, lock):
+	table, link = lock["rows"]
+	names = sorted({row.get(link) for row in doc.get(table) if row.get(link)})
+	unless = lock.get("unless") or {}
+
+	def snapshot(source):
+		# without a source document, the fields must keep their defaults (no discount, no tax)
+		reference = source or frappe.new_doc(doc.doctype)
+		header = {}
+		for fieldname in lock.get("fields", []):
+			other = unless.get(fieldname)
+			if other and source and source.get(other):
+				continue
+			header[fieldname] = _norm(doc, fieldname, reference.get(fieldname))
+		rows = {
+			tablefield: sorted(
+				tuple(_norm(row, f, (row.get(f) if source else None)) for f in fields)
+				for row in (source.get(tablefield) if source else [])
+			)
+			for tablefield, fields in lock.get("tables", {}).items()
+		}
+		return header, rows
+
+	def current(source):
+		header = {}
+		for fieldname in lock.get("fields", []):
+			other = unless.get(fieldname)
+			if other and source and source.get(other):
+				continue
+			header[fieldname] = _norm(doc, fieldname, doc.get(fieldname))
+		rows = {
+			tablefield: sorted(
+				tuple(_norm(row, f, row.get(f)) for f in fields) for row in doc.get(tablefield)
+			)
+			for tablefield, fields in lock.get("tables", {}).items()
+		}
+		return header, rows
+
+	sources = [frappe.get_doc(lock["from"], name) for name in names] or [None]
+	for source in sources:
+		if current(source) != snapshot(source):
+			frappe.throw(
+				_(
+					"Les remises et les taxes de ce document doivent être celles de {0} {1}, que vous ne "
+					"pouvez pas chiffrer. Faites-les changer par un utilisateur qui voit les coûts."
+				).format(_(lock["from"]), ", ".join(names) or "-"),
+				frappe.PermissionError,
+				title=_("Modification non autorisée"),
+			)
+
+
+def _norm(doc, fieldname, value):
+	"""A value as compared by the guard: None, "" and 0 alike where the type allows."""
+	df = doc.meta.get_field(fieldname)
+	fieldtype = df.fieldtype if df else "Data"
+	if fieldtype in ("Check", "Int"):
+		return cint(value)
+	if fieldtype in ("Float", "Currency", "Percent"):
+		return flt(value, 6)
+	return cstr(value).strip()
 
 
 def _guards():
-	"""The guard rules saved by the last run, read once per request."""
-	guards = getattr(frappe.local, "fcb_role_matrix_guards", None)
-	if guards is None:
-		try:
-			guards = _load_state()["guards"]
-		except frappe.DoesNotExistError:
-			guards = {}  # before this app's migrate (no state DocType yet)
-		frappe.local.fcb_role_matrix_guards = guards
-	return guards
+	return _load_guards()
+
+
+@request_cache
+def _load_guards():
+	"""The guard rules saved by the last run, read once per request. A state that cannot be read
+	is logged and no rule applies, rather than blocking every save on the site."""
+	try:
+		saved = frappe.db.get_single_value(STATE_DOCTYPE, "state", cache=False)
+	except frappe.DoesNotExistError:
+		return {}  # before this app's migrate (no state DocType yet)
+	try:
+		state = json.loads(saved or "{}")
+	except ValueError:
+		state = None
+	if not isinstance(state, dict):
+		frappe.log_error(title="Role matrix: state unreadable, guard rules skipped")
+		return {}
+	return dict(state.get("guards") or {})
+
+
+def _forget_guards():
+	cache = getattr(frappe.local, "request_cache", None)
+	if cache is not None:
+		cache.pop(_load_guards.__wrapped__, None)
