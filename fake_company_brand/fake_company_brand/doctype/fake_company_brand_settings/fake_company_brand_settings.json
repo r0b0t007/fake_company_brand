@@ -4,10 +4,169 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
+  "marque_section",
+  "nom_application",
+  "logo_fond_clair",
+  "logo_fond_sombre",
+  "column_break_logos",
+  "symbole",
+  "favicon",
+  "image_chargement",
+  "couleurs_section",
+  "couleur_principale",
+  "couleur_texte_principale",
+  "column_break_couleurs",
+  "couleur_fond",
+  "couleur_encre",
+  "couleur_encre_secondaire",
+  "column_break_police",
+  "police",
+  "url_feuille_police",
+  "connexion_section",
+  "titre_connexion",
+  "sous_titre_connexion",
+  "column_break_connexion",
+  "pied_email",
+  "masquer_powered_by",
   "flow_section",
   "afficher_flow"
  ],
  "fields": [
+  {
+   "fieldname": "marque_section",
+   "fieldtype": "Section Break",
+   "label": "Marque",
+   "description": "Le produit s'affiche sous ce nom et avec ces logos et couleurs : bureau, écran des applications, page de connexion, onglets du navigateur, écran de chargement, e-mails. Laissé vide, un champ garde l'apparence d'origine ; sans nom d'application, les tuiles et les mentions « Powered by » ne changent pas. Les mentions de licence (fenêtre « À propos ») restent affichées. Si l'application du client fournit ces paramètres, ils sont rétablis à chaque mise à jour : modifiez-les dans cette application."
+  },
+  {
+   "fieldname": "nom_application",
+   "fieldtype": "Data",
+   "label": "Nom de l'application",
+   "description": "Remplace « ERPNext » et « Frappe » : titre des onglets, écran des applications, paramètres système et du site web, textes du bureau qui citent le produit. Texte simple, sans HTML."
+  },
+  {
+   "fieldname": "logo_fond_clair",
+   "fieldtype": "Data",
+   "label": "Logo (fond clair)",
+   "description": "Logo complet, pour la page de connexion, les e-mails et le site web. Adresse d'un fichier : /assets/<application>/... (fourni par l'application du client), /files/... ou https://..."
+  },
+  {
+   "fieldname": "logo_fond_sombre",
+   "fieldtype": "Data",
+   "label": "Logo (fond sombre)",
+   "description": "Utilisé en thème sombre à la place du logo sur fond clair. Adresse d'un fichier : /assets/<application>/... (fourni par l'application du client), /files/... ou https://..."
+  },
+  {
+   "fieldname": "column_break_logos",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "symbole",
+   "fieldtype": "Data",
+   "label": "Symbole (petit format)",
+   "description": "Format carré, pour la barre latérale, l'écran des applications et l'écran d'accueil. Adresse d'un fichier : /assets/<application>/... (fourni par l'application du client), /files/... ou https://..."
+  },
+  {
+   "fieldname": "favicon",
+   "fieldtype": "Data",
+   "label": "Favicon",
+   "description": "Icône de l'onglet du navigateur (PNG 64 × 64 ou SVG). Adresse d'un fichier : /assets/<application>/... (fourni par l'application du client), /files/... ou https://..."
+  },
+  {
+   "fieldname": "image_chargement",
+   "fieldtype": "Data",
+   "label": "Image de chargement",
+   "description": "Affichée pendant le chargement du bureau. Vide : le logo, sinon le symbole. Adresse d'un fichier : /assets/<application>/... (fourni par l'application du client), /files/... ou https://..."
+  },
+  {
+   "fieldname": "couleurs_section",
+   "fieldtype": "Section Break",
+   "label": "Couleurs et police"
+  },
+  {
+   "fieldname": "couleur_principale",
+   "fieldtype": "Color",
+   "label": "Couleur principale",
+   "description": "Boutons principaux, liens et éléments actifs. Choisissez une couleur sur laquelle la couleur du texte ci-dessous est lisible (contraste 4,5:1 au moins)."
+  },
+  {
+   "fieldname": "couleur_texte_principale",
+   "fieldtype": "Color",
+   "label": "Texte sur la couleur principale",
+   "description": "Vide : blanc."
+  },
+  {
+   "fieldname": "column_break_couleurs",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "couleur_fond",
+   "fieldtype": "Color",
+   "label": "Couleur de fond des pages",
+   "description": "Thème clair uniquement ; le thème sombre garde ses couleurs."
+  },
+  {
+   "fieldname": "couleur_encre",
+   "fieldtype": "Color",
+   "label": "Couleur du texte",
+   "description": "Thème clair uniquement."
+  },
+  {
+   "fieldname": "couleur_encre_secondaire",
+   "fieldtype": "Color",
+   "label": "Couleur du texte secondaire",
+   "description": "Libellés, aides et textes atténués. Thème clair uniquement."
+  },
+  {
+   "fieldname": "column_break_police",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "police",
+   "fieldtype": "Data",
+   "label": "Police",
+   "description": "Liste de polices CSS, de la préférée à la police de secours, par exemple : Inter, \"Helvetica Neue\", sans-serif"
+  },
+  {
+   "fieldname": "url_feuille_police",
+   "fieldtype": "Data",
+   "label": "Feuille de style de la police",
+   "description": "Facultatif : adresse https:// de la feuille qui charge la police (Google Fonts par exemple) ou /assets/..."
+  },
+  {
+   "fieldname": "connexion_section",
+   "fieldtype": "Section Break",
+   "label": "Page de connexion et e-mails"
+  },
+  {
+   "fieldname": "titre_connexion",
+   "fieldtype": "Data",
+   "label": "Titre de la page de connexion",
+   "description": "Vide : le titre d'origine (« Se connecter »). Texte simple, sans HTML."
+  },
+  {
+   "fieldname": "sous_titre_connexion",
+   "fieldtype": "Data",
+   "label": "Sous-titre de la page de connexion",
+   "description": "Texte simple, sans HTML."
+  },
+  {
+   "fieldname": "column_break_connexion",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "pied_email",
+   "fieldtype": "Small Text",
+   "label": "Pied de page des e-mails",
+   "description": "Remplace la mention « Sent via ERPNext » en bas des e-mails envoyés. HTML simple accepté (liens, gras). Sans effet si le pied de page standard est désactivé dans les paramètres système."
+  },
+  {
+   "default": "1",
+   "fieldname": "masquer_powered_by",
+   "fieldtype": "Check",
+   "label": "Masquer les mentions « Powered by »",
+   "description": "Retire « Built on Frappe » du pied de page du site web et le lien « Frappe Support » du menu Aide. La fenêtre « À propos » et les mentions de licence restent."
+  },
   {
    "fieldname": "flow_section",
    "fieldtype": "Section Break",
@@ -23,7 +182,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-11-30 22:00:00",
+ "modified": "2026-12-03 18:00:00",
  "modified_by": "Administrator",
  "module": "Fake Company Brand",
  "name": "Fake Company Brand Settings",

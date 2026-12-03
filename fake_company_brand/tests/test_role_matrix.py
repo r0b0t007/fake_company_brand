@@ -145,6 +145,14 @@ class TestRoleMatrix(IntegrationTestCase):
 		row = _rows("ToDo", STORE)[0]
 		self.assertEqual((row.read, row.select, row.print), (0, 1, 0))
 
+	def test_import_code_sets_import(self):
+		_apply({"roles": [STORE], "rights": {"ToDo": {STORE: "rwci"}}})
+		row = _rows("ToDo", STORE)[0]
+		self.assertEqual((row.read, row.write, row.create, row["import"]), (1, 1, 1, 1))
+
+		_apply({"roles": [STORE], "rights": {"ToDo": {STORE: "rwc"}}})
+		self.assertEqual(_rows("ToDo", STORE)[0]["import"], 0)
+
 	def test_standard_rows_are_or_ed_in_and_never_removed(self):
 		setup_custom_perms("ToDo")
 		all_row = frappe.db.get_value("Custom DocPerm", {"parent": "ToDo", "role": "All", "permlevel": 0})
