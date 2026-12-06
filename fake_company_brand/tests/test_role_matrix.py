@@ -69,6 +69,24 @@ def _make_user(email, *roles):
 	return email
 
 
+def _profile_user(email, *profiles):
+	"""A user holding these Role Profiles (and only them)."""
+	if frappe.db.exists("User", email):
+		user = frappe.get_doc("User", email)
+	else:
+		user = frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": "Test RM", "send_welcome_email": 0}
+		)
+	user.set("role_profiles", [{"role_profile": p} for p in profiles])
+	user.save(ignore_permissions=True)
+	frappe.clear_cache(user=email)
+	return email
+
+
+def _blocked(user):
+	return {row.module for row in frappe.get_doc("User", user).block_modules}
+
+
 def _ensure_role(role):
 	if not frappe.db.exists("Role", role):
 		frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(
@@ -466,6 +484,9 @@ class TestRoleMatrix(IntegrationTestCase):
 		matrix["rights"]["ToDo"] = "r"
 		matrix["reports"] = {REPORT: [SELLER]}
 		matrix["profiles"] = {SELLER: [SELLER]}
+		matrix["modules"] = {SELLER: ["Selling", "CRM"]}
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
 		_apply(matrix)
 		summary = _apply(matrix)
 		changes = {
@@ -481,6 +502,7 @@ class TestRoleMatrix(IntegrationTestCase):
 			{"roles": [SELLER], "hidden": [{"level": 3, "fields": {"ToDo": ["*money"]}}]},
 			{"roles": [SELLER], "reports": {REPORT: [STORE]}},
 			{"roles": [SELLER], "unknown": {}},
+			{"roles": [SELLER], "modules": {SELLER: "Selling"}},
 		):
 			with self.assertRaises(frappe.ValidationError, msg=str(matrix)):
 				_apply(matrix)
@@ -493,3 +515,61 @@ class TestRoleMatrix(IntegrationTestCase):
 				role_matrix.apply_role_matrix()
 		finally:
 			frappe.set_user("Administrator")
+
+	# modules
+
+	def _modules_matrix(self):
+		return {
+			"roles": [SELLER, STORE],
+			"profiles": {SELLER: [SELLER], STORE: [STORE]},
+			"modules": {SELLER: ["Selling", "CRM", "Stock"], STORE: ["Stock", "Buying"]},
+		}
+
+	def test_profile_users_see_only_their_modules(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
+		_apply(matrix)
+		user = frappe.get_doc("User", SELLER_USER)
+		self.assertEqual(user.module_profile, SELLER)
+		blocked = _blocked(SELLER_USER)
+		self.assertTrue({"Manufacturing", "Assets", "Quality Management", "Setup", "Buying"} <= blocked)
+		self.assertFalse({"Selling", "CRM", "Stock"} & blocked)
+		profile = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
+		self.assertEqual(profile, blocked)
+
+	def test_several_profiles_block_only_what_all_block(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER, STORE)
+		_apply(matrix)
+		self.assertIsNone(frappe.get_doc("User", SELLER_USER).module_profile)
+		blocked = _blocked(SELLER_USER)
+		self.assertFalse({"Selling", "CRM", "Stock", "Buying"} & blocked)
+		self.assertIn("Manufacturing", blocked)
+
+	def test_a_user_without_the_profile_gets_the_modules_back(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
+		_apply(matrix)
+		_profile_user(SELLER_USER)
+		_apply(matrix)
+		user = frappe.get_doc("User", SELLER_USER)
+		self.assertIsNone(user.module_profile)
+		self.assertEqual(_blocked(SELLER_USER), set())
+
+	def test_a_user_saved_later_gets_the_modules_of_the_profile(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		with patch.object(role_matrix, "_matrix_modules", return_value=matrix["modules"]):
+			_profile_user(STORE_USER, STORE)
+		self.assertEqual(frappe.get_doc("User", STORE_USER).module_profile, STORE)
+		self.assertIn("Selling", _blocked(STORE_USER))
+		self.assertNotIn("Buying", _blocked(STORE_USER))
+
+	def test_unknown_modules_are_reported(self):
+		matrix = self._modules_matrix()
+		matrix["modules"][SELLER].append("_Test RM Module Inexistant")
+		summary = _apply(matrix)
+		self.assertTrue(any("_Test RM Module Inexistant" in w for w in summary["warnings"]))

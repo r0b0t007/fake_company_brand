@@ -43,6 +43,7 @@ Data format (every key optional; keys starting with "_" are notes and ignored)::
         ],
         "reports": {"Stock Balance": ["Patron"]},
         "settings": {"Accounts Settings": {"credit_controller": "Patron"}},
+        "modules": {"Vendeur": ["Selling", "CRM", "Stock"]},
     }
 
 Rights codes (level 0): r = read, report, print, email, select, export; v = read, select, print
@@ -116,6 +117,16 @@ What the engine does, in order:
    rewritten at every migrate (fields missing from the file come back empty), so its values are
    set again whenever they are empty.
 
+7. Modules: what each profile sees in the desk navigation (sidebar, desktop icons, workspaces).
+   Each profile listed gets a Module Profile of the same name that blocks every blockable module
+   (every app's and every custom one) except those listed, so a module that an app adds later is
+   blocked too. Each user holding that Role Profile gets that Module Profile; a user holding
+   several listed profiles gets no Module Profile and blocks only what all of them block; a user
+   who no longer holds any listed profile loses the matrix's Module Profile and its blocks. Users
+   are kept in step when they are saved (`set_user_modules` on User validate) and at every run.
+   Blocking a module hides the way to its documents, never the documents: rights decide access.
+   Modules listed in several matrices are joined.
+
 Known limits: the permlevel only guards fields where Frappe filters them (forms, lists, reports,
 exports, standard and builder print formats). It does not cover:
 - a whitelisted method that returns a hidden amount (ERPNext's `get_item_details` returns
@@ -146,13 +157,14 @@ from frappe.model import no_value_fields, table_fields
 from frappe.permissions import setup_custom_perms
 from frappe.utils import cint, cstr, flt
 from frappe.utils.caching import request_cache
+from frappe.utils.modules import get_blockable_module_names
 
 HOOK = "role_matrix"
 MODULE = "Fake Company Brand"
 STATE_DOCTYPE = "Fake Company Brand Role Matrix State"
 ADMINISTRATOR = "Administrator"
 
-KEYS = ("roles", "profiles", "rights", "hidden", "reports", "settings")
+KEYS = ("roles", "profiles", "rights", "hidden", "reports", "settings", "modules")
 CODES = {
 	"r": ("read", "report", "print", "email", "select", "export"),
 	"v": ("read", "select", "print"),
@@ -242,7 +254,15 @@ def _load(app, entry):
 def merge_matrices(matrices):
 	"""One matrix from several. Rights of a later matrix win per (DocType, role); hidden groups
 	are kept in order; report roles and profile roles are joined; the first setting value wins."""
-	merged = {"roles": [], "profiles": {}, "rights": {}, "hidden": [], "reports": {}, "settings": {}}
+	merged = {
+		"roles": [],
+		"profiles": {},
+		"rights": {},
+		"hidden": [],
+		"reports": {},
+		"settings": {},
+		"modules": {},
+	}
 	for source, matrix in matrices:
 		validate_matrix(matrix, source)
 		merged["roles"] += [r for r in matrix.get("roles", []) if r not in merged["roles"]]
@@ -260,6 +280,9 @@ def merge_matrices(matrices):
 		for doctype, values in matrix.get("settings", {}).items():
 			for field, value in values.items():
 				merged["settings"].setdefault(doctype, {}).setdefault(field, value)
+		for profile, modules in matrix.get("modules", {}).items():
+			current = merged["modules"].setdefault(profile, [])
+			current += [m for m in modules if m not in current]
 	return merged
 
 
@@ -300,6 +323,9 @@ def validate_matrix(matrix, source="matrix"):
 	for report, report_roles in matrix.get("reports", {}).items():
 		if set(report_roles) - roles:
 			fail(_("le rapport {0} cite des rôles hors matrice").format(report))
+	for profile, modules in matrix.get("modules", {}).items():
+		if not isinstance(modules, list) or not all(isinstance(m, str) and m for m in modules):
+			fail(_("les modules du profil {0} doivent être une liste de noms").format(profile))
 
 
 def apply_matrices(matrices=None):
@@ -349,6 +375,7 @@ class _Run:
 	def apply(self):
 		self.apply_roles()
 		self.apply_profiles()
+		self.apply_modules()
 		self.collect_rights()
 		self.collect_hidden()
 		self.apply_permissions()
@@ -393,6 +420,46 @@ class _Run:
 				doc.update_all_users()
 				doc.unlock()
 				self.summary["profiles_saved"] += 1
+
+	# modules seen in the desk navigation
+
+	def apply_modules(self):
+		modules = self.matrix["modules"]
+		if not modules:
+			return
+		known = set(get_blockable_module_names())
+		for profile, visible in modules.items():
+			if profile not in self.matrix["profiles"]:
+				self.warn(f"modules of {profile}: not a profile of the matrix")
+			unknown = sorted(set(visible) - known)
+			if unknown:
+				self.warn(f"modules of {profile}: unknown modules {unknown} ignored")
+			blocked = blocked_modules(modules, profile)
+			if frappe.db.exists("Module Profile", profile):
+				doc = frappe.get_doc("Module Profile", profile)
+			else:
+				doc = frappe.get_doc({"doctype": "Module Profile", "module_profile_name": profile})
+			if doc.is_new() or sorted(row.module for row in doc.block_modules) != blocked:
+				doc.set("block_modules", [{"module": m} for m in blocked])
+				doc.save(ignore_permissions=True)
+				self.summary["module_profiles_saved"] += 1
+		users = set(
+			frappe.get_all(
+				"User Role Profile",
+				filters={"parenttype": "User", "role_profile": ("in", list(modules))},
+				pluck="parent",
+			)
+		)
+		users.update(frappe.get_all("User", filters={"module_profile": ("in", list(modules))}, pluck="name"))
+		frappe.flags.fcb_matrix_modules = modules
+		try:
+			for name in sorted(users - {ADMINISTRATOR, "Guest"}):
+				user = frappe.get_doc("User", name)
+				if assign_user_modules(user, modules):
+					user.save(ignore_permissions=True)
+					self.summary["users_modules_saved"] += 1
+		finally:
+			frappe.flags.fcb_matrix_modules = None
 
 	# what the matrix asks for
 
@@ -800,6 +867,49 @@ class _Run:
 		if not meta.is_submittable:
 			flags.update(dict.fromkeys(SUBMIT_RIGHTS, 0))
 		return flags
+
+
+def blocked_modules(modules, profile):
+	"""Sorted modules a profile blocks: every blockable module but the ones it lists."""
+	return sorted(set(get_blockable_module_names()) - set(modules.get(profile) or []))
+
+
+def assign_user_modules(user, modules) -> bool:
+	"""Give `user` the Module Profile and blocked modules of its listed Role Profiles (see 7. in
+	the module notes). Returns whether anything changed."""
+	if user.name in (ADMINISTRATOR, "Guest"):
+		return False
+	profiles = [row.role_profile for row in user.get("role_profiles") or [] if row.role_profile in modules]
+	before = (user.module_profile, sorted(row.module for row in user.get("block_modules") or []))
+	if profiles:
+		blocked = set.intersection(*(set(blocked_modules(modules, p)) for p in profiles))
+		module_profile = profiles[0] if len(profiles) == 1 else None
+	elif user.module_profile in modules:
+		blocked, module_profile = set(), None
+	else:
+		return False
+	after = (module_profile, sorted(blocked))
+	if after == before:
+		return False
+	user.module_profile = module_profile
+	user.set("block_modules", [{"module": m} for m in after[1]])
+	return True
+
+
+def set_user_modules(doc, method=None):
+	"""User, validate: the modules of the user's Role Profiles, as the matrices list them. Runs
+	after Frappe's own copy of the Module Profile, so a profile changed by hand is put back."""
+	modules = frappe.flags.fcb_matrix_modules
+	if modules is None:
+		modules = _matrix_modules()
+	if modules:
+		assign_user_modules(doc, modules)
+
+
+@request_cache
+def _matrix_modules():
+	matrices = load_matrices()
+	return merge_matrices(matrices)["modules"] if matrices else {}
 
 
 def child_table_parents(child):
