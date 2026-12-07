@@ -3,6 +3,7 @@ from unittest.mock import patch
 import frappe
 from frappe.permissions import setup_custom_perms
 from frappe.tests import IntegrationTestCase
+from frappe.utils.modules import get_blockable_module_names
 
 from fake_company_brand import role_matrix
 from fake_company_brand.role_matrix import MODULE, apply_matrices, child_table_parents
@@ -67,6 +68,24 @@ def _make_user(email, *roles):
 		).insert(ignore_permissions=True)
 	frappe.clear_cache(user=email)
 	return email
+
+
+def _profile_user(email, *profiles):
+	"""A user holding these Role Profiles (and only them)."""
+	if frappe.db.exists("User", email):
+		user = frappe.get_doc("User", email)
+	else:
+		user = frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": "Test RM", "send_welcome_email": 0}
+		)
+	user.set("role_profiles", [{"role_profile": p} for p in profiles])
+	user.save(ignore_permissions=True)
+	frappe.clear_cache(user=email)
+	return email
+
+
+def _blocked(user):
+	return {row.module for row in frappe.get_doc("User", user).block_modules}
 
 
 def _ensure_role(role):
@@ -466,6 +485,9 @@ class TestRoleMatrix(IntegrationTestCase):
 		matrix["rights"]["ToDo"] = "r"
 		matrix["reports"] = {REPORT: [SELLER]}
 		matrix["profiles"] = {SELLER: [SELLER]}
+		matrix["modules"] = {SELLER: ["Contacts", "Printing"]}
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
 		_apply(matrix)
 		summary = _apply(matrix)
 		changes = {
@@ -481,6 +503,7 @@ class TestRoleMatrix(IntegrationTestCase):
 			{"roles": [SELLER], "hidden": [{"level": 3, "fields": {"ToDo": ["*money"]}}]},
 			{"roles": [SELLER], "reports": {REPORT: [STORE]}},
 			{"roles": [SELLER], "unknown": {}},
+			{"roles": [SELLER], "modules": {SELLER: "Contacts"}},
 		):
 			with self.assertRaises(frappe.ValidationError, msg=str(matrix)):
 				_apply(matrix)
@@ -493,3 +516,122 @@ class TestRoleMatrix(IntegrationTestCase):
 				role_matrix.apply_role_matrix()
 		finally:
 			frappe.set_user("Administrator")
+
+	# modules
+
+	def _modules_matrix(self):
+		return {
+			"roles": [SELLER, STORE],
+			"profiles": {SELLER: [SELLER], STORE: [STORE]},
+			"modules": {SELLER: ["Contacts", "Printing", "Website"], STORE: ["Website", "Email"]},
+		}
+
+	def test_profile_users_see_only_their_modules(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
+		_apply(matrix)
+		user = frappe.get_doc("User", SELLER_USER)
+		self.assertEqual(user.module_profile, SELLER)
+		blocked = _blocked(SELLER_USER)
+		self.assertTrue({"Automation", "Geo", "Integrations", "Workflow", "Email"} <= blocked)
+		self.assertFalse({"Contacts", "Printing", "Website"} & blocked)
+		profile = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
+		self.assertEqual(profile, blocked)
+
+	def test_several_profiles_block_only_what_all_block(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER, STORE)
+		_apply(matrix)
+		self.assertIsNone(frappe.get_doc("User", SELLER_USER).module_profile)
+		blocked = _blocked(SELLER_USER)
+		self.assertFalse({"Contacts", "Printing", "Website", "Email"} & blocked)
+		self.assertIn("Automation", blocked)
+
+	def test_a_user_without_the_profile_gets_the_modules_back(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
+		_apply(matrix)
+		_profile_user(SELLER_USER)
+		_apply(matrix)
+		user = frappe.get_doc("User", SELLER_USER)
+		self.assertIsNone(user.module_profile)
+		self.assertEqual(_blocked(SELLER_USER), set())
+
+	def test_a_user_saved_later_gets_the_modules_of_the_profile(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		context = frappe._dict(
+			modules=matrix["modules"],
+			known=set(get_blockable_module_names()),
+			owned=set(matrix["modules"]),
+			managed=set(),
+		)
+		with patch.object(role_matrix, "_installed_module_context", return_value=context):
+			_profile_user(STORE_USER, STORE)
+		self.assertEqual(frappe.get_doc("User", STORE_USER).module_profile, STORE)
+		self.assertIn("Contacts", _blocked(STORE_USER))
+		self.assertNotIn("Email", _blocked(STORE_USER))
+
+	def test_unknown_modules_are_reported(self):
+		matrix = self._modules_matrix()
+		matrix["modules"][SELLER].append("_Test RM Module Inexistant")
+		summary = _apply(matrix)
+		self.assertTrue(any("_Test RM Module Inexistant" in w for w in summary["warnings"]))
+
+	def test_a_user_who_loses_several_profiles_gets_the_modules_back(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER, STORE)
+		_apply(matrix)
+		self.assertIn("Automation", _blocked(SELLER_USER))
+		_profile_user(SELLER_USER)
+		_apply(matrix)
+		self.assertEqual(_blocked(SELLER_USER), set())
+
+	def test_a_profile_no_longer_listed_is_removed(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
+		_apply(matrix)
+		del matrix["modules"][SELLER]
+		summary = _apply(matrix)
+		user = frappe.get_doc("User", SELLER_USER)
+		self.assertIsNone(user.module_profile)
+		self.assertEqual(_blocked(SELLER_USER), set())
+		self.assertFalse(frappe.db.exists("Module Profile", SELLER))
+		self.assertEqual(summary["module_profiles_deleted"], 1)
+
+	def test_a_changed_list_applies_again_at_once(self):
+		"""Outside tests a Module Profile save locks it until a worker job runs: the engine unlocks."""
+		matrix = self._modules_matrix()
+		in_test = frappe.flags.in_test
+		frappe.flags.in_test = False
+		try:
+			_apply(matrix)
+			matrix["modules"][SELLER].append("Email")
+			_apply(matrix)
+		finally:
+			frappe.flags.in_test = in_test
+		blocked = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
+		self.assertNotIn("Email", blocked)
+		# a lock left by a run whose job never ran (workers stopped, rollback) does not stop the next
+		frappe.get_doc("Module Profile", SELLER).lock()
+		matrix["modules"][SELLER].remove("Email")
+		_apply(matrix)
+		self.assertFalse(frappe.get_doc("Module Profile", SELLER).is_locked)
+
+	def test_a_user_that_cannot_be_saved_does_not_stop_the_run(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
+		matrix["modules"][SELLER].append("Email")
+		from frappe.core.doctype.user.user import User
+
+		with patch.object(User, "validate_user_image", side_effect=frappe.ValidationError("exemple")):
+			summary = _apply(matrix)
+		self.assertTrue(any(SELLER_USER in w for w in summary["warnings"]))
+		blocked = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
+		self.assertNotIn("Email", blocked)

@@ -189,6 +189,10 @@ doc_events = {
 	"*": {
 		"before_validate": "fake_company_brand.role_matrix.guard_rows",
 	},
+	# CHW-110: the modules a user sees follow the user's Role Profiles (role matrix "modules").
+	"User": {
+		"validate": "fake_company_brand.role_matrix.set_user_modules",
+	},
 }
 
 # doc_events = {
