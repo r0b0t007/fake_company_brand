@@ -485,7 +485,7 @@ class TestRoleMatrix(IntegrationTestCase):
 		matrix["rights"]["ToDo"] = "r"
 		matrix["reports"] = {REPORT: [SELLER]}
 		matrix["profiles"] = {SELLER: [SELLER]}
-		matrix["modules"] = {SELLER: ["Selling", "CRM"]}
+		matrix["modules"] = {SELLER: ["Contacts", "Printing"]}
 		_apply(matrix)
 		_profile_user(SELLER_USER, SELLER)
 		_apply(matrix)
@@ -503,7 +503,7 @@ class TestRoleMatrix(IntegrationTestCase):
 			{"roles": [SELLER], "hidden": [{"level": 3, "fields": {"ToDo": ["*money"]}}]},
 			{"roles": [SELLER], "reports": {REPORT: [STORE]}},
 			{"roles": [SELLER], "unknown": {}},
-			{"roles": [SELLER], "modules": {SELLER: "Selling"}},
+			{"roles": [SELLER], "modules": {SELLER: "Contacts"}},
 		):
 			with self.assertRaises(frappe.ValidationError, msg=str(matrix)):
 				_apply(matrix)
@@ -523,7 +523,7 @@ class TestRoleMatrix(IntegrationTestCase):
 		return {
 			"roles": [SELLER, STORE],
 			"profiles": {SELLER: [SELLER], STORE: [STORE]},
-			"modules": {SELLER: ["Selling", "CRM", "Stock"], STORE: ["Stock", "Buying"]},
+			"modules": {SELLER: ["Contacts", "Printing", "Website"], STORE: ["Website", "Email"]},
 		}
 
 	def test_profile_users_see_only_their_modules(self):
@@ -534,8 +534,8 @@ class TestRoleMatrix(IntegrationTestCase):
 		user = frappe.get_doc("User", SELLER_USER)
 		self.assertEqual(user.module_profile, SELLER)
 		blocked = _blocked(SELLER_USER)
-		self.assertTrue({"Manufacturing", "Assets", "Quality Management", "Setup", "Buying"} <= blocked)
-		self.assertFalse({"Selling", "CRM", "Stock"} & blocked)
+		self.assertTrue({"Automation", "Geo", "Integrations", "Workflow", "Email"} <= blocked)
+		self.assertFalse({"Contacts", "Printing", "Website"} & blocked)
 		profile = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
 		self.assertEqual(profile, blocked)
 
@@ -546,8 +546,8 @@ class TestRoleMatrix(IntegrationTestCase):
 		_apply(matrix)
 		self.assertIsNone(frappe.get_doc("User", SELLER_USER).module_profile)
 		blocked = _blocked(SELLER_USER)
-		self.assertFalse({"Selling", "CRM", "Stock", "Buying"} & blocked)
-		self.assertIn("Manufacturing", blocked)
+		self.assertFalse({"Contacts", "Printing", "Website", "Email"} & blocked)
+		self.assertIn("Automation", blocked)
 
 	def test_a_user_without_the_profile_gets_the_modules_back(self):
 		matrix = self._modules_matrix()
@@ -572,8 +572,8 @@ class TestRoleMatrix(IntegrationTestCase):
 		with patch.object(role_matrix, "_installed_module_context", return_value=context):
 			_profile_user(STORE_USER, STORE)
 		self.assertEqual(frappe.get_doc("User", STORE_USER).module_profile, STORE)
-		self.assertIn("Selling", _blocked(STORE_USER))
-		self.assertNotIn("Buying", _blocked(STORE_USER))
+		self.assertIn("Contacts", _blocked(STORE_USER))
+		self.assertNotIn("Email", _blocked(STORE_USER))
 
 	def test_unknown_modules_are_reported(self):
 		matrix = self._modules_matrix()
@@ -586,7 +586,7 @@ class TestRoleMatrix(IntegrationTestCase):
 		_apply(matrix)
 		_profile_user(SELLER_USER, SELLER, STORE)
 		_apply(matrix)
-		self.assertIn("Manufacturing", _blocked(SELLER_USER))
+		self.assertIn("Automation", _blocked(SELLER_USER))
 		_profile_user(SELLER_USER)
 		_apply(matrix)
 		self.assertEqual(_blocked(SELLER_USER), set())
@@ -611,15 +611,15 @@ class TestRoleMatrix(IntegrationTestCase):
 		frappe.flags.in_test = False
 		try:
 			_apply(matrix)
-			matrix["modules"][SELLER].append("Buying")
+			matrix["modules"][SELLER].append("Email")
 			_apply(matrix)
 		finally:
 			frappe.flags.in_test = in_test
 		blocked = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
-		self.assertNotIn("Buying", blocked)
+		self.assertNotIn("Email", blocked)
 		# a lock left by a run whose job never ran (workers stopped, rollback) does not stop the next
 		frappe.get_doc("Module Profile", SELLER).lock()
-		matrix["modules"][SELLER].remove("Buying")
+		matrix["modules"][SELLER].remove("Email")
 		_apply(matrix)
 		self.assertFalse(frappe.get_doc("Module Profile", SELLER).is_locked)
 
@@ -627,11 +627,11 @@ class TestRoleMatrix(IntegrationTestCase):
 		matrix = self._modules_matrix()
 		_apply(matrix)
 		_profile_user(SELLER_USER, SELLER)
-		matrix["modules"][SELLER].append("Buying")
+		matrix["modules"][SELLER].append("Email")
 		from frappe.core.doctype.user.user import User
 
 		with patch.object(User, "validate_user_image", side_effect=frappe.ValidationError("exemple")):
 			summary = _apply(matrix)
 		self.assertTrue(any(SELLER_USER in w for w in summary["warnings"]))
 		blocked = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
-		self.assertNotIn("Buying", blocked)
+		self.assertNotIn("Email", blocked)
