@@ -122,8 +122,11 @@ What the engine does, in order:
    (every app's and every custom one) except those listed, so a module that an app adds later is
    blocked too. Each user holding that Role Profile gets that Module Profile; a user holding
    several listed profiles gets no Module Profile and blocks only what all of them block; a user
-   who no longer holds any listed profile loses the matrix's Module Profile and its blocks. Users
-   are kept in step when they are saved (`set_user_modules` on User validate) and at every run.
+   who no longer holds any listed profile (or whose profile the matrix no longer lists) gets every
+   module back, and a Module Profile no longer listed is deleted. The managed profiles and users
+   are remembered in the state. Users are kept in step when they are saved (`set_user_modules` on
+   User validate, which also puts back a module changed by hand) and at every run; a user that
+   cannot be saved is logged and skipped.
    Blocking a module hides the way to its documents, never the documents: rights decide access.
    Modules listed in several matrices are joined.
 
@@ -374,8 +377,14 @@ class _Run:
 
 	def apply(self):
 		self.apply_roles()
-		self.apply_profiles()
-		self.apply_modules()
+		# every user saved during the run (Role Profile syncs included) gets this matrix's modules
+		frappe.flags.fcb_matrix_modules = self.module_context()
+		try:
+			self.apply_module_profiles()
+			self.apply_profiles()
+			self.apply_module_users()
+		finally:
+			frappe.flags.fcb_matrix_modules = None
 		self.collect_rights()
 		self.collect_hidden()
 		self.apply_permissions()
@@ -423,43 +432,80 @@ class _Run:
 
 	# modules seen in the desk navigation
 
-	def apply_modules(self):
+	def module_context(self):
 		modules = self.matrix["modules"]
-		if not modules:
-			return
-		known = set(get_blockable_module_names())
-		for profile, visible in modules.items():
+		return frappe._dict(
+			modules=modules,
+			known=set(get_blockable_module_names()),
+			# Module Profiles and users the matrix manages, now or at the last run
+			owned=set(modules) | set(self.state["module_profiles"]),
+			managed=set(self.state["module_users"]),
+		)
+
+	def apply_module_profiles(self):
+		context = frappe.flags.fcb_matrix_modules
+		for profile, visible in context.modules.items():
 			if profile not in self.matrix["profiles"]:
 				self.warn(f"modules of {profile}: not a profile of the matrix")
-			unknown = sorted(set(visible) - known)
+			unknown = sorted(set(visible) - context.known)
 			if unknown:
 				self.warn(f"modules of {profile}: unknown modules {unknown} ignored")
-			blocked = blocked_modules(modules, profile)
+			blocked = blocked_modules(context, profile)
 			if frappe.db.exists("Module Profile", profile):
 				doc = frappe.get_doc("Module Profile", profile)
 			else:
 				doc = frappe.get_doc({"doctype": "Module Profile", "module_profile_name": profile})
 			if doc.is_new() or sorted(row.module for row in doc.block_modules) != blocked:
 				doc.set("block_modules", [{"module": m} for m in blocked])
+				# Module Profile queues its user sync and locks itself until the job runs. The matrix
+				# syncs the users itself (below), so a lock left by an earlier run whose job has not
+				# run (workers stopped, or the run rolled back) is lifted before the save, and the
+				# one the save takes is lifted after it.
+				if not doc.is_new():
+					doc.unlock()
 				doc.save(ignore_permissions=True)
+				doc.unlock()
 				self.summary["module_profiles_saved"] += 1
-		users = set(
+
+	def apply_module_users(self):
+		context = frappe.flags.fcb_matrix_modules
+		if not context.owned and not context.managed:
+			return
+		listed = set(
 			frappe.get_all(
 				"User Role Profile",
-				filters={"parenttype": "User", "role_profile": ("in", list(modules))},
+				filters={"parenttype": "User", "role_profile": ("in", list(context.modules) or [""])},
 				pluck="parent",
 			)
 		)
-		users.update(frappe.get_all("User", filters={"module_profile": ("in", list(modules))}, pluck="name"))
-		frappe.flags.fcb_matrix_modules = modules
-		try:
-			for name in sorted(users - {ADMINISTRATOR, "Guest"}):
+		users = listed | context.managed
+		users.update(
+			frappe.get_all("User", filters={"module_profile": ("in", list(context.owned))}, pluck="name")
+		)
+		for name in sorted(users - {ADMINISTRATOR, "Guest"}):
+			# one user that does not save (a legacy record failing a validation) is reported, and
+			# does not stop the run
+			frappe.db.savepoint("fcb_module_user")
+			try:
 				user = frappe.get_doc("User", name)
-				if assign_user_modules(user, modules):
+				if assign_user_modules(user, context):
 					user.save(ignore_permissions=True)
 					self.summary["users_modules_saved"] += 1
-		finally:
-			frappe.flags.fcb_matrix_modules = None
+			except Exception:
+				frappe.db.rollback(save_point="fcb_module_user")
+				frappe.log_error(f"Role matrix: modules of user {name}")
+				self.warn(f"modules of user {name}: not saved, see the Error Log")
+		for profile in sorted(context.owned - set(context.modules)):
+			# no longer listed: its users were given their modules back above
+			if not frappe.db.exists("Module Profile", profile):
+				continue
+			if frappe.db.exists("User", {"module_profile": profile}):
+				self.warn(f"module profile {profile}: still used, not deleted")
+				continue
+			frappe.delete_doc("Module Profile", profile, ignore_permissions=True)
+			self.summary["module_profiles_deleted"] += 1
+		self.state["module_profiles"] = sorted(context.modules)
+		self.state["module_users"] = sorted(listed - {ADMINISTRATOR, "Guest"})
 
 	# what the matrix asks for
 
@@ -869,22 +915,25 @@ class _Run:
 		return flags
 
 
-def blocked_modules(modules, profile):
+def blocked_modules(context, profile):
 	"""Sorted modules a profile blocks: every blockable module but the ones it lists."""
-	return sorted(set(get_blockable_module_names()) - set(modules.get(profile) or []))
+	return sorted(context.known - set(context.modules.get(profile) or []))
 
 
-def assign_user_modules(user, modules) -> bool:
+def assign_user_modules(user, context) -> bool:
 	"""Give `user` the Module Profile and blocked modules of its listed Role Profiles (see 7. in
-	the module notes). Returns whether anything changed."""
+	the module notes); a user the matrix managed who holds none of them any more gets every module
+	back. Returns whether anything changed."""
 	if user.name in (ADMINISTRATOR, "Guest"):
 		return False
-	profiles = [row.role_profile for row in user.get("role_profiles") or [] if row.role_profile in modules]
-	before = (user.module_profile, sorted(row.module for row in user.get("block_modules") or []))
+	profiles = [
+		row.role_profile for row in user.get("role_profiles") or [] if row.role_profile in context.modules
+	]
+	before = (user.module_profile or None, sorted(row.module for row in user.get("block_modules") or []))
 	if profiles:
-		blocked = set.intersection(*(set(blocked_modules(modules, p)) for p in profiles))
+		blocked = set.intersection(*(set(blocked_modules(context, p)) for p in profiles))
 		module_profile = profiles[0] if len(profiles) == 1 else None
-	elif user.module_profile in modules:
+	elif user.name in context.managed or user.module_profile in context.owned:
 		blocked, module_profile = set(), None
 	else:
 		return False
@@ -898,18 +947,34 @@ def assign_user_modules(user, modules) -> bool:
 
 def set_user_modules(doc, method=None):
 	"""User, validate: the modules of the user's Role Profiles, as the matrices list them. Runs
-	after Frappe's own copy of the Module Profile, so a profile changed by hand is put back."""
-	modules = frappe.flags.fcb_matrix_modules
-	if modules is None:
-		modules = _matrix_modules()
-	if modules:
-		assign_user_modules(doc, modules)
+	after Frappe's own copy of the Module Profile, so a module changed by hand is put back (and the
+	user editing it is told)."""
+	if not (doc.get("role_profiles") or doc.get("module_profile") or doc.get("block_modules")):
+		return  # website users, signup: nothing to do, nothing loaded
+	in_run = frappe.flags.fcb_matrix_modules
+	context = in_run or _installed_module_context()
+	if not (context.modules or context.owned or context.managed):
+		return
+	if assign_user_modules(doc, context) and not in_run and not doc.is_new():
+		frappe.msgprint(
+			_("Les modules visibles de {0} suivent ses profils de rôle (matrice des rôles).").format(
+				frappe.bold(doc.name)
+			),
+			alert=True,
+		)
 
 
 @request_cache
-def _matrix_modules():
+def _installed_module_context():
 	matrices = load_matrices()
-	return merge_matrices(matrices)["modules"] if matrices else {}
+	modules = merge_matrices(matrices)["modules"] if matrices else {}
+	state = _load_state()
+	return frappe._dict(
+		modules=modules,
+		known=set(get_blockable_module_names()),
+		owned=set(modules) | set(state["module_profiles"]),
+		managed=set(state["module_users"]),
+	)
 
 
 def child_table_parents(child):
@@ -974,6 +1039,8 @@ def _load_state():
 		"settings": list(state.get("settings") or []),
 		"granted": list(state.get("granted") or []),
 		"guards": dict(state.get("guards") or {}),
+		"module_profiles": list(state.get("module_profiles") or []),
+		"module_users": list(state.get("module_users") or []),
 	}
 
 

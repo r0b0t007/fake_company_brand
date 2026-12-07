@@ -3,6 +3,7 @@ from unittest.mock import patch
 import frappe
 from frappe.permissions import setup_custom_perms
 from frappe.tests import IntegrationTestCase
+from frappe.utils.modules import get_blockable_module_names
 
 from fake_company_brand import role_matrix
 from fake_company_brand.role_matrix import MODULE, apply_matrices, child_table_parents
@@ -562,7 +563,13 @@ class TestRoleMatrix(IntegrationTestCase):
 	def test_a_user_saved_later_gets_the_modules_of_the_profile(self):
 		matrix = self._modules_matrix()
 		_apply(matrix)
-		with patch.object(role_matrix, "_matrix_modules", return_value=matrix["modules"]):
+		context = frappe._dict(
+			modules=matrix["modules"],
+			known=set(get_blockable_module_names()),
+			owned=set(matrix["modules"]),
+			managed=set(),
+		)
+		with patch.object(role_matrix, "_installed_module_context", return_value=context):
 			_profile_user(STORE_USER, STORE)
 		self.assertEqual(frappe.get_doc("User", STORE_USER).module_profile, STORE)
 		self.assertIn("Selling", _blocked(STORE_USER))
@@ -573,3 +580,58 @@ class TestRoleMatrix(IntegrationTestCase):
 		matrix["modules"][SELLER].append("_Test RM Module Inexistant")
 		summary = _apply(matrix)
 		self.assertTrue(any("_Test RM Module Inexistant" in w for w in summary["warnings"]))
+
+	def test_a_user_who_loses_several_profiles_gets_the_modules_back(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER, STORE)
+		_apply(matrix)
+		self.assertIn("Manufacturing", _blocked(SELLER_USER))
+		_profile_user(SELLER_USER)
+		_apply(matrix)
+		self.assertEqual(_blocked(SELLER_USER), set())
+
+	def test_a_profile_no_longer_listed_is_removed(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
+		_apply(matrix)
+		del matrix["modules"][SELLER]
+		summary = _apply(matrix)
+		user = frappe.get_doc("User", SELLER_USER)
+		self.assertIsNone(user.module_profile)
+		self.assertEqual(_blocked(SELLER_USER), set())
+		self.assertFalse(frappe.db.exists("Module Profile", SELLER))
+		self.assertEqual(summary["module_profiles_deleted"], 1)
+
+	def test_a_changed_list_applies_again_at_once(self):
+		"""Outside tests a Module Profile save locks it until a worker job runs: the engine unlocks."""
+		matrix = self._modules_matrix()
+		in_test = frappe.flags.in_test
+		frappe.flags.in_test = False
+		try:
+			_apply(matrix)
+			matrix["modules"][SELLER].append("Buying")
+			_apply(matrix)
+		finally:
+			frappe.flags.in_test = in_test
+		blocked = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
+		self.assertNotIn("Buying", blocked)
+		# a lock left by a run whose job never ran (workers stopped, rollback) does not stop the next
+		frappe.get_doc("Module Profile", SELLER).lock()
+		matrix["modules"][SELLER].remove("Buying")
+		_apply(matrix)
+		self.assertFalse(frappe.get_doc("Module Profile", SELLER).is_locked)
+
+	def test_a_user_that_cannot_be_saved_does_not_stop_the_run(self):
+		matrix = self._modules_matrix()
+		_apply(matrix)
+		_profile_user(SELLER_USER, SELLER)
+		matrix["modules"][SELLER].append("Buying")
+		from frappe.core.doctype.user.user import User
+
+		with patch.object(User, "validate_user_image", side_effect=frappe.ValidationError("exemple")):
+			summary = _apply(matrix)
+		self.assertTrue(any(SELLER_USER in w for w in summary["warnings"]))
+		blocked = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
+		self.assertNotIn("Buying", blocked)
