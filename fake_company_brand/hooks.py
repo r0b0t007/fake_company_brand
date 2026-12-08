@@ -240,9 +240,10 @@ doc_events = {
 # Overriding Methods
 # ------------------------------
 #
-# override_whitelisted_methods = {
-# 	"frappe.desk.doctype.event.event.get_events": "fake_company_brand.event.get_events"
-# }
+# CHW-110: workspace cards that the role matrices keep for some roles (role_matrix, 8. Cards).
+override_whitelisted_methods = {
+	"frappe.desk.desktop.get_desktop_page": "fake_company_brand.role_matrix.get_desktop_page",
+}
 #
 # each overriding function accepts a `data` argument;
 # generated from the base implementation of the doctype dashboard,

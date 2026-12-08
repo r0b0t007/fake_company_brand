@@ -1,6 +1,7 @@
 from unittest.mock import patch
 
 import frappe
+from frappe import _
 from frappe.permissions import setup_custom_perms
 from frappe.tests import IntegrationTestCase
 from frappe.utils.modules import get_blockable_module_names
@@ -13,8 +14,12 @@ STORE = "_Test RM Magasin"
 OTHER = "_Test RM Autre"
 SELLER_USER = "_test_rm_vendeur@example.com"
 STORE_USER = "_test_rm_magasin@example.com"
+CARD_USER = "_test_rm_cartes@example.com"
 LEVEL = 7
 REPORT = "Addresses And Contacts"
+
+
+CACHED_GET_META = frappe.get_meta
 
 
 def _uncached_meta():
@@ -635,3 +640,100 @@ class TestRoleMatrix(IntegrationTestCase):
 		self.assertTrue(any(SELLER_USER in w for w in summary["warnings"]))
 		blocked = {row.module for row in frappe.get_doc("Module Profile", SELLER).block_modules}
 		self.assertNotIn("Email", blocked)
+
+	# cards
+
+	def _cards_on_page(self, matrix, user, workspace="Build", lang=None):
+		"""The card labels of a workspace page as `user` gets them, with only `matrix` installed."""
+		role_matrix._card_roles.clear_cache()
+		previous_lang = frappe.local.lang
+		frappe.set_user(user)
+		if lang:
+			frappe.local.lang = lang
+		try:
+			# the page builds the user's rights over every DocType: cached meta, or the test takes minutes
+			with (
+				patch("frappe.get_meta", CACHED_GET_META),
+				patch.object(role_matrix, "load_matrices", return_value=[("test", matrix)]),
+			):
+				page = role_matrix.get_desktop_page(frappe.as_json({"name": workspace}))
+		finally:
+			frappe.local.lang = previous_lang
+			frappe.set_user("Administrator")
+			role_matrix._card_roles.clear_cache()
+		return [card["label"] for card in page["cards"]["items"]]
+
+	def test_a_card_is_kept_for_its_roles(self):
+		user = _make_user(CARD_USER, "System Manager", OTHER)
+		matrix = {"cards": {"Build": {"Modules": [SELLER], "Scripting": [OTHER, SELLER]}}}
+		labels = self._cards_on_page(matrix, user)
+		self.assertNotIn("Modules", labels)
+		self.assertIn("Scripting", labels)
+		self.assertIn("Views", labels)  # not listed: Frappe's own rule
+		self.assertIn("Modules", self._cards_on_page(matrix, "Administrator"))
+
+	def test_a_card_is_hidden_by_its_translated_label(self):
+		user = _make_user(CARD_USER, "System Manager", OTHER)
+		matrix = {"cards": {"Build": {"Customization": [SELLER]}}}
+		previous_lang = frappe.local.lang
+		frappe.local.lang = "fr"
+		try:
+			translated = _("Customization")
+		finally:
+			frappe.local.lang = previous_lang
+		self.assertNotEqual(translated, "Customization")  # the test means nothing otherwise
+		self.assertIn(translated, self._cards_on_page({}, user, lang="fr"))
+		self.assertNotIn(translated, self._cards_on_page(matrix, user, lang="fr"))
+
+	def test_workspace_managers_see_every_card(self):
+		# a page saved by an editor who does not see a card would lose it for everyone
+		user = _make_user(CARD_USER, "System Manager", "Workspace Manager")
+		labels = self._cards_on_page({"cards": {"Build": {"Modules": [SELLER]}}}, user)
+		self.assertIn("Modules", labels)
+
+	def test_the_desk_calls_the_matrix_page(self):
+		self.assertEqual(
+			frappe.get_hooks("override_whitelisted_methods").get(role_matrix.DESKTOP_PAGE, [])[-1],
+			role_matrix.PAGE_OVERRIDE,
+		)
+		frappe.is_whitelisted(role_matrix.get_desktop_page)
+
+	def test_another_override_of_the_page_is_reported(self):
+		hooks = frappe.get_hooks
+
+		def get_hooks(hook=None, *args, **kwargs):
+			if hook == "override_whitelisted_methods":
+				return {role_matrix.DESKTOP_PAGE: [role_matrix.PAGE_OVERRIDE, "other_app.page"]}
+			return hooks(hook, *args, **kwargs)
+
+		with patch("frappe.get_hooks", get_hooks):
+			summary = _apply({"cards": {"Build": {"Modules": [OTHER]}}})
+		self.assertTrue(any("other_app.page" in w for w in summary["warnings"]))
+
+	def test_cards_of_several_matrices_are_joined(self):
+		merged = role_matrix.merge_matrices(
+			[
+				("a", {"cards": {"Build": {"Modules": [SELLER]}}}),
+				("b", {"cards": {"Build": {"Modules": [STORE, SELLER], "Views": [STORE]}}}),
+			]
+		)
+		self.assertEqual(merged["cards"], {"Build": {"Modules": [SELLER, STORE], "Views": [STORE]}})
+
+	def test_cards_that_match_nothing_are_reported(self):
+		summary = _apply(
+			{
+				"cards": {
+					"Build": {"_Test RM Carte": [OTHER], "Modules": ["_Test RM Rôle Inexistant"]},
+					"_Test RM Page": {"Modules": [OTHER]},
+				}
+			}
+		)
+		for name in ("_Test RM Carte", "_Test RM Rôle Inexistant", "_Test RM Page"):
+			self.assertTrue(any(name in w for w in summary["warnings"]), name)
+
+	def test_bad_cards_hide_nothing_and_stop_the_run(self):
+		user = _make_user(CARD_USER, "System Manager")
+		for cards in ({"Build": {"Modules": SELLER}}, {"Build": ["Modules"]}, {"Build": {"Modules": []}}):
+			with self.assertRaises(frappe.ValidationError, msg=str(cards)):
+				_apply({"cards": cards})
+			self.assertIn("Modules", self._cards_on_page({"cards": cards}, user))
