@@ -44,6 +44,7 @@ Data format (every key optional; keys starting with "_" are notes and ignored)::
         "reports": {"Stock Balance": ["Patron"]},
         "settings": {"Accounts Settings": {"credit_controller": "Patron"}},
         "modules": {"Vendeur": ["Selling", "CRM", "Stock"]},
+        "cards": {"Selling": {"Setup": ["Patron"]}},
     }
 
 Rights codes (level 0): r = read, report, print, email, select, export; v = read, select, print
@@ -129,6 +130,17 @@ What the engine does, in order:
    cannot be saved is logged and skipped.
    Blocking a module hides the way to its documents, never the documents: rights decide access.
    Modules listed in several matrices are joined.
+8. Cards: a card of a workspace page (by workspace name and the card's label as the workspace
+   defines it, in English) is shown only to users holding one of the roles listed. Frappe shows a
+   card to whoever can read one of its links; a card listed here (ERPNext's Selling « Setup » with
+   the tax and terms templates, which every seller reads to pick them) stays with the roles that
+   manage it. Applied when the page loads (`get_desktop_page`, which overrides Frappe's); nothing
+   is written, and the run only reports a workspace, card or role that does not exist. Roles listed
+   in several matrices are joined. Administrator and Workspace Managers see every card: the desk
+   drops from a saved page the cards its editor does not see. Navigation only, like modules: the
+   rights still decide what a user may open, and the sidebar, a user's private copy of the page and
+   a card renamed by a site customization are not covered. A changed matrix reaches the pages
+   within five minutes.
 
 Known limits: the permlevel only guards fields where Frappe filters them (forms, lists, reports,
 exports, standard and builder print formats). It does not cover:
@@ -150,6 +162,7 @@ The refresh of standard rows (3.) also brings back a standard right that someone
 a managed DocType: change rights through the matrix, not Role Permission Manager.
 """
 
+import html
 import json
 import os
 from collections import defaultdict
@@ -159,15 +172,18 @@ from frappe import _
 from frappe.model import no_value_fields, table_fields
 from frappe.permissions import setup_custom_perms
 from frappe.utils import cint, cstr, flt
-from frappe.utils.caching import request_cache
+from frappe.utils.caching import request_cache, site_cache
 from frappe.utils.modules import get_blockable_module_names
 
 HOOK = "role_matrix"
 MODULE = "Fake Company Brand"
 STATE_DOCTYPE = "Fake Company Brand Role Matrix State"
 ADMINISTRATOR = "Administrator"
+WORKSPACE_MANAGER = "Workspace Manager"
+DESKTOP_PAGE = "frappe.desk.desktop.get_desktop_page"
+PAGE_OVERRIDE = "fake_company_brand.role_matrix.get_desktop_page"
 
-KEYS = ("roles", "profiles", "rights", "hidden", "reports", "settings", "modules")
+KEYS = ("roles", "profiles", "rights", "hidden", "reports", "settings", "modules", "cards")
 CODES = {
 	"r": ("read", "report", "print", "email", "select", "export"),
 	"v": ("read", "select", "print"),
@@ -265,6 +281,7 @@ def merge_matrices(matrices):
 		"reports": {},
 		"settings": {},
 		"modules": {},
+		"cards": {},
 	}
 	for source, matrix in matrices:
 		validate_matrix(matrix, source)
@@ -286,14 +303,26 @@ def merge_matrices(matrices):
 		for profile, modules in matrix.get("modules", {}).items():
 			current = merged["modules"].setdefault(profile, [])
 			current += [m for m in modules if m not in current]
+		_join_cards(merged["cards"], matrix.get("cards", {}))
 	return merged
+
+
+def _join_cards(merged, cards):
+	for workspace, by_card in cards.items():
+		for card, roles in by_card.items():
+			current = merged.setdefault(workspace, {}).setdefault(card, [])
+			current += [r for r in roles if r not in current]
+
+
+def _fail(source, message):
+	frappe.throw(_("Matrice des rôles {0} : {1}").format(source, message), title=_("Matrice invalide"))
 
 
 def validate_matrix(matrix, source="matrix"):
 	"""Mistakes in the data stop the run: a half-applied matrix is worse than none."""
 
 	def fail(message):
-		frappe.throw(_("Matrice des rôles {0} : {1}").format(source, message), title=_("Matrice invalide"))
+		_fail(source, message)
 
 	if not isinstance(matrix, dict):
 		fail(_("un objet est attendu"))
@@ -329,6 +358,33 @@ def validate_matrix(matrix, source="matrix"):
 	for profile, modules in matrix.get("modules", {}).items():
 		if not isinstance(modules, list) or not all(isinstance(m, str) and m for m in modules):
 			fail(_("les modules du profil {0} doivent être une liste de noms").format(profile))
+	validate_cards(matrix.get("cards", {}), source)
+
+
+def validate_cards(cards, source="matrix"):
+	def fail(message):
+		_fail(source, message)
+
+	if not isinstance(cards, dict):
+		fail(_("« cards » doit associer un espace de travail à ses cartes"))
+	for workspace, by_card in cards.items():
+		if not isinstance(by_card, dict):
+			fail(
+				_("les cartes de l'espace de travail {0} doivent associer une carte à des rôles").format(
+					workspace
+				)
+			)
+		for card, card_roles in by_card.items():
+			if (
+				not card_roles
+				or not isinstance(card_roles, list)
+				or not all(isinstance(r, str) and r for r in card_roles)
+			):
+				fail(
+					_("la carte {0} de {1} doit donner une liste de rôles non vide (trouvé : {2})").format(
+						card, workspace, card_roles
+					)
+				)
 
 
 def apply_matrices(matrices=None):
@@ -391,6 +447,47 @@ class _Run:
 		self.apply_property_setters()
 		self.apply_reports()
 		self.apply_settings()
+		self.check_cards()
+
+	def check_cards(self):
+		"""Nothing to write (cards are hidden when a page loads), but a name that matches nothing is
+		reported: a role that does not exist hides the card from everyone but Administrator and
+		Workspace Managers, a workspace or card that does not exist hides nothing. So is another
+		app's override of the page method, which would win over this app's or be skipped by it."""
+		for workspace, cards in self.matrix["cards"].items():
+			if not frappe.db.exists("Workspace", workspace):
+				self.warn(f"cards of {workspace}: no such workspace")
+				continue
+			labels = set(
+				frappe.get_all(
+					"Workspace Link",
+					filters={"parent": workspace, "parenttype": "Workspace", "type": "Card Break"},
+					pluck="label",
+				)
+			)
+			# the page sends labels translated and the desk matches cards by them: a card whose label
+			# translates to the same text goes with the one listed
+			language = frappe.db.get_single_value("System Settings", "language") or "en"
+			by_text = defaultdict(set)
+			for label in labels:
+				by_text[html.unescape(_(label, lang=language))].add(label)
+			for card, roles in cards.items():
+				if card not in labels:
+					self.warn(f"cards of {workspace}: no card {card}")
+				unknown = sorted(role for role in roles if not frappe.db.exists("Role", role))
+				if unknown:
+					self.warn(f"card {card} of {workspace}: unknown roles {unknown}")
+				same = sorted(by_text[html.unescape(_(card, lang=language))] - {card})
+				if same:
+					self.warn(
+						f"card {card} of {workspace}: {same} read the same in {language}, hidden with it"
+					)
+		if self.matrix["cards"]:
+			overrides = frappe.get_hooks("override_whitelisted_methods").get(DESKTOP_PAGE) or []
+			if overrides[-1:] != [PAGE_OVERRIDE]:
+				self.warn(f"cards: {DESKTOP_PAGE} is answered by {overrides[-1:]}, no card is hidden")
+			elif len(overrides) > 1:
+				self.warn(f"cards: the other overrides of {DESKTOP_PAGE} {overrides[:-1]} are skipped")
 
 	# roles and profiles
 
@@ -977,6 +1074,59 @@ def _installed_module_context():
 	)
 
 
+@frappe.whitelist()
+@frappe.read_only()
+def get_desktop_page(page: str):
+	"""Frappe's workspace page (`frappe.desk.desktop.get_desktop_page`, overridden in hooks), less
+	the cards that the matrices keep for roles the user does not hold (8. Cards)."""
+	from frappe.desk.desktop import get_desktop_page as frappe_get_desktop_page
+
+	data = frappe_get_desktop_page(page)
+	cards = (data or {}).get("cards")
+	if cards and cards.get("items"):
+		hidden = hidden_cards(frappe.parse_json(page).get("name"))
+		if hidden:
+			cards["items"] = [
+				card for card in cards["items"] if html.unescape(card.get("label") or "") not in hidden
+			]
+	return data
+
+
+def hidden_cards(workspace: str) -> set[str]:
+	"""Labels of the cards of `workspace` hidden from the user, translated and unescaped: the page
+	sends a card's label translated, and the desk matches its blocks to the cards that way.
+	Administrator and Workspace Managers see every card: a page saved by someone who does not see a
+	card would lose that card for everyone."""
+	user_roles = set(frappe.get_roles())
+	if frappe.session.user == ADMINISTRATOR or WORKSPACE_MANAGER in user_roles:
+		return set()
+	return {
+		html.unescape(_(card))
+		for card, roles in (_card_roles().get(workspace) or {}).items()
+		if not user_roles & set(roles)
+	}
+
+
+@site_cache(ttl=300)
+def _card_roles():
+	"""{workspace: {card: roles}} of the installed apps' matrices, kept five minutes per process
+	(they change with a deploy). Only the cards are read and checked here. Wrong data hides
+	nothing and is logged, rather than breaking every workspace page; the run at migrate refuses it
+	and says why."""
+	merged = {}
+	try:
+		for source, matrix in load_matrices():
+			cards = matrix.get("cards", {})
+			validate_cards(cards, source)
+			_join_cards(merged, cards)
+	except Exception as error:
+		if isinstance(error, frappe.ValidationError):
+			frappe.clear_last_message()  # the message of validate_cards' throw, not one of the request
+		frappe.log_error(title=_("Matrice des rôles : cartes ignorées"), defer_insert=True)
+		return {}
+	return merged
+
+
 def child_table_parents(child):
 	"""Every DocType that holds `child` in a Table field, its own or a Custom Field."""
 	parents = set(
@@ -1070,6 +1220,7 @@ def _clear_caches(doctypes=()):
 		frappe.clear_cache(doctype=doctype)
 	frappe.clear_cache()
 	frappe.db.after_commit.add(frappe.clear_cache)
+	_card_roles.clear_cache()  # this process; the others within five minutes
 
 
 def guard_rows(doc, method=None):
