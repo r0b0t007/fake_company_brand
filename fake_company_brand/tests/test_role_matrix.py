@@ -675,15 +675,21 @@ class TestRoleMatrix(IntegrationTestCase):
 	def test_a_card_is_hidden_by_its_translated_label(self):
 		user = _make_user(CARD_USER, "System Manager", OTHER)
 		matrix = {"cards": {"Build": {"Customization": [SELLER]}}}
-		previous_lang = frappe.local.lang
-		frappe.local.lang = "fr"
-		try:
-			translated = _("Customization")
-		finally:
-			frappe.local.lang = previous_lang
-		self.assertNotEqual(translated, "Customization")  # the test means nothing otherwise
-		self.assertIn(translated, self._cards_on_page({}, user, lang="fr"))
-		self.assertNotIn(translated, self._cards_on_page(matrix, user, lang="fr"))
+		# A stand-in French translation, for the page and the matrix alike: test sites may have no
+		# compiled translations.
+		french = {"Customization": "Personnalisation"}
+
+		def translate(msg, lang=None, context=None):
+			if (lang or frappe.local.lang) == "fr" and msg in french:
+				return french[msg]
+			return _(msg, lang=lang, context=context)
+
+		with (
+			patch("frappe.desk.desktop._", side_effect=translate),
+			patch.object(role_matrix, "_", side_effect=translate),
+		):
+			self.assertIn("Personnalisation", self._cards_on_page({}, user, lang="fr"))
+			self.assertNotIn("Personnalisation", self._cards_on_page(matrix, user, lang="fr"))
 
 	def test_workspace_managers_see_every_card(self):
 		# a page saved by an editor who does not see a card would lose it for everyone
