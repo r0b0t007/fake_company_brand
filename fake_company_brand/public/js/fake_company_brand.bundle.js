@@ -1,3 +1,5 @@
+import "./transaction_forms.js";
+
 // Fake Company Brand (CHW-123), from Fake Company Brand Settings, sent in the boot by
 // fake_company_brand.branding.extend_bootinfo:
 // - the desk's tab titles end with the brand's app name;
