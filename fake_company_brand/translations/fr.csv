@@ -2,3 +2,105 @@ Fake Company Brand Settings,Paramètres Fake Company Brand
 Fake Company Brand Flow State,État Flow de Fake Company Brand
 Fake Company Brand Role Matrix State,État de la matrice des rôles de Fake Company Brand
 Fake Company Brand Branding State,État de la marque de Fake Company Brand
+Chart of Accounts,Plan comptable
+Tools,Outils
+Access,Accès
+Editor,Éditeur
+Google Contacts,Contacts Google
+Hiring Pipeline,Recrutement
+Job Portal,Portail emploi
+Masters,Données de base
+Profiles,Profils
+Shift Assignments,Affectations d'équipe
+Shift Setup,Configuration des équipes
+Receive,Recevoir
+Accounts and Transaction Details,Comptes et montants
+Insert or Update Records,Créer ou mettre à jour des enregistrements
+Value Mappings,Correspondance des valeurs
+Tree Preview,Aperçu de l'arborescence
++{0} more,+{0} de plus
+".csv, .xlsx up to {0} MB",".csv, .xlsx jusqu'à {0} Mo"
+1 row,1 ligne
+{0} rows,{0} lignes
+All ({0}),Tout ({0})
+Attach an import file to validate rows and mappings.,Joignez un fichier pour vérifier les lignes et les correspondances.
+Checking import file for issues...,Vérification du fichier...
+Column warnings,Avertissements sur les colonnes
+Columns matched,Colonnes reconnues
+Complete the earlier steps before continuing.,Terminez les étapes précédentes avant de continuer.
+Could not load import file,Impossible de charger le fichier
+Download Failed Rows,Télécharger les lignes en échec
+Download Skipped Rows,Télécharger les lignes ignorées
+"Drag a CSV or Excel file here, or click to browse","Déposez un fichier CSV ou Excel ici, ou cliquez pour le choisir"
+Failed ({0}),En échec ({0})
+Failed to load import file,Impossible de charger le fichier
+Failed to load the import wizard bundle.,Impossible de charger l'assistant d'importation.
+Failed to load the import wizard. Please hard-refresh and try again.,Impossible de charger l'assistant d'importation. Rechargez la page (Ctrl+Maj+R) et réessayez.
+Fetching latest status...,Mise à jour de l'état...
+File upload,Fichier
+Filter import log,Filtrer le journal d'importation
+Finishing up...,Finalisation...
+Fix issues,Corriger
+Fix issues summary,Résumé des corrections
+Go to list,Aller à la liste
+Google Sheet,Google Sheets
+Import could not start. Please resolve the errors in the import file.,L'importation n'a pas pu démarrer. Corrigez les erreurs du fichier.
+Import failed,Échec de l'importation
+Import is running. Progress updates will appear shortly.,Importation en cours. L'avancement s'affichera dans un instant.
+Import log,Journal d'importation
+Import settings,Paramètres d'importation
+Import steps,Étapes de l'importation
+"Importing or updating {0} of {1}, {2}","Création ou mise à jour {0} sur {1}, {2}"
+Importing row {0} of {1},Importation de la ligne {0} sur {1}
+Importing your data,Importation de vos données
+Inserted,Créés
+Job was not running; status updated.,La tâche ne tournait pas ; état mis à jour.
+"Keep Row {0}, Skip Rest","Garder la ligne {0}, ignorer les autres"
+Last modified by,Modifié par
+Last modified on,Modifié le
+Live activity updates will appear here.,L'activité s'affichera ici en direct.
+Loading import log,Chargement du journal d'importation
+Loading import preview...,Chargement de l'aperçu...
+Loading preview...,Chargement de l'aperçu...
+Loading tree preview...,Chargement de l'aperçu de l'arborescence...
+Mapping warnings,Avertissements sur les correspondances
+No failed log entries,Aucune ligne en échec
+No issues to fix,Rien à corriger
+No preview data for this row,Pas d'aperçu pour cette ligne
+No rows were imported,Aucune ligne importée
+No successful log entries,Aucune ligne réussie
+No warnings or mapping issues were found. You can continue to import.,Aucun avertissement ni problème de correspondance. Vous pouvez lancer l'importation.
+Or skip rows instead,Ou ignorez ces lignes
+Please attach an import file or provide a Google Sheets URL.,Joignez un fichier ou indiquez l'adresse d'une feuille Google Sheets.
+Please select Document Type and Import Type.,Choisissez le type de document et le type d'importation.
+Preparing import...,Préparation de l'importation...
+Progress summary,Avancement
+Recent activity,Activité récente
+Review pending imports,Voir les importations en attente
+Row errors,Erreurs par ligne
+Rows checked,Lignes vérifiées
+Rows skipped,Lignes ignorées
+Save your changes before importing.,Enregistrez vos modifications avant d'importer.
+Select a Document Type to upload a file or Google Sheet.,Choisissez un type de document pour charger un fichier ou une feuille Google Sheets.
+Skip Row,Ignorer la ligne
+Skip every row that has one of these values. Skipped rows are not imported.,Ignorer toutes les lignes qui ont l'une de ces valeurs. Les lignes ignorées ne sont pas importées.
+"Some columns have invalid values. Map them to valid values below, or skip the rows that have them. Affected columns: {0}.","Certaines colonnes ont des valeurs invalides. Faites-les correspondre à des valeurs valides ci-dessous, ou ignorez les lignes concernées. Colonnes concernées : {0}."
+Sr. No,N°
+Start the import before opening the Import step.,Lancez l'importation avant d'ouvrir l'étape Importer.
+Started by,Lancée par
+Started on,Lancée le
+Starting import...,Lancement de l'importation...
+Success ({0}),Réussies ({0})
+Successfully inserted {0},{0} créé(s)
+Successfully inserted {0} and updated {1} out of {2} records.,{0} créé(s) et {1} mis à jour sur {2} enregistrements.
+This import is complete. There are no pending warnings or mapping issues.,Cette importation est terminée. Aucun avertissement ni problème de correspondance en attente.
+Toggle error details,Afficher ou masquer le détail des erreurs
+Total rows,Lignes au total
+Undo Skip,Ne plus ignorer
+Undo Skip Duplicates,Ne plus ignorer les doublons
+Undo skip,Ne plus ignorer
+"Use 'Download Failed Rows' on the Failed metric, fix the errors and import again.","Utilisez « Télécharger les lignes en échec » sur l'indicateur En échec, corrigez les erreurs et importez à nouveau."
+Use 'Download Skipped Rows' on the Skipped metric to export the skipped rows.,Utilisez « Télécharger les lignes ignorées » sur l'indicateur Ignorées pour exporter les lignes ignorées.
+You can continue other work while this runs. Progress updates will appear here.,Vous pouvez continuer à travailler pendant l'importation. L'avancement s'affichera ici.
+You have 1 pending {0} import with a file attached.,Vous avez 1 importation {0} en attente avec un fichier joint.
+You have {0} pending {1} imports with files attached.,Vous avez {0} importations {1} en attente avec des fichiers joints.

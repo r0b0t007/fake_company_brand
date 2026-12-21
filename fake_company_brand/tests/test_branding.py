@@ -270,6 +270,68 @@ class TestBranding(IntegrationTestCase):
 		_set_brand()
 		self.assertEqual(_our_translations(), self.stock_translations)
 
+	def test_a_user_taking_a_new_language_gets_the_brand_texts(self):
+		"""Users made after the brand was applied (a new site's first users) read the brand name
+		at once, not after the next migrate."""
+		_set_brand(nom_application=NAME)
+		# a language nobody on the site uses yet
+		taken = set(branding.translation_languages())
+		language = next(
+			(code for code in frappe.get_all("Language", pluck="name", order_by="name") if code not in taken),
+			None,
+		)
+		if not language:
+			self.skipTest("every language of the site is in use")
+		self.assertNotIn(language, branding.covered_languages(branding.load_state()))
+		user = frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": "_test_brand_language@example.com",
+				"first_name": "_Test",
+				"language": language,
+				"send_welcome_email": 0,
+			}
+		).insert(ignore_permissions=True)
+		self.addCleanup(frappe.delete_doc, "User", user.name, force=True, ignore_permissions=True)
+		self.assertEqual(
+			frappe.db.get_value(
+				"Translation", {"language": language, "source_text": "Get to know ERPNext"}, "translated_text"
+			),
+			f"Get to know {NAME}",
+		)
+		self.assertIn(language, branding.covered_languages(branding.load_state()))
+
+		# a save that leaves the language alone, or a covered language, writes nothing
+		with patch.object(branding, "_apply") as apply:
+			user.reload()
+			user.last_name = "Langue"
+			user.save(ignore_permissions=True)
+			user.language = "en"
+			user.save(ignore_permissions=True)
+		apply.assert_not_called()
+
+	def test_an_unreadable_state_does_not_stop_a_user_save(self):
+		_set_brand(nom_application=NAME)
+		saved = frappe.db.get_single_value(branding.STATE_DOCTYPE, "state")
+		frappe.db.set_single_value(branding.STATE_DOCTYPE, "state", "{not json")
+		# put back here, before tearDown applies the brand again (a cleanup would run after it and
+		# leave a state that no longer matches the translations)
+		try:
+			with patch.object(branding, "_apply") as apply:
+				user = frappe.get_doc(
+					{
+						"doctype": "User",
+						"email": "_test_brand_state@example.com",
+						"first_name": "_Test",
+						"language": "fr",
+						"send_welcome_email": 0,
+					}
+				).insert(ignore_permissions=True)
+			self.addCleanup(frappe.delete_doc, "User", user.name, force=True, ignore_permissions=True)
+			apply.assert_not_called()
+		finally:
+			frappe.db.set_single_value(branding.STATE_DOCTYPE, "state", saved)
+
 	def test_real_catalogs_brand_the_maintain_stock_help(self):
 		"""On a site with compiled French catalogs (a CI site has none): Item "Maintain Stock"."""
 		if "erpnext" not in frappe.get_installed_apps() or not get_mo_path("erpnext", "fr").exists():

@@ -45,7 +45,9 @@ Where each value goes, and how:
     its compiled catalog, or the English source) with the brand name in its place. Left alone
     (`CREDITED_NAMES`, `LEFT_ALONE`): the bare app names the About dialog credits (CHW-82),
     install and upgrade offers, other products of the maker, copyright and licence texts.
-    Created in one batch, tracked in the state, refreshed at every migrate.
+    Created in one batch, tracked in the state, refreshed at every migrate. A user who takes a
+    language they don't cover yet gets them from a background job after the save
+    (`on_user_language_change`); a change of the site language waits for the next migrate.
   Each write is remembered in the hidden Single "Fake Company Brand Branding State" with the value
   it replaced. A value the brand no longer sets gets that value back, unless someone changed it
   since: then it is left as it is and forgotten. A Translation the site already had for the same
@@ -428,7 +430,7 @@ def remove_branding():
 	_apply(get_brand(frappe._dict(dict.fromkeys(BRAND_FIELDS, ""), masquer_powered_by=0)))
 
 
-def _apply(brand):
+def _apply(brand, stored_fields=True):
 	if not frappe.db.exists("DocType", STATE_DOCTYPE):
 		# code updated, site not migrated yet: the next migrate applies the brand
 		return
@@ -436,7 +438,8 @@ def _apply(brand):
 	if state is None:
 		# what was replaced is unknown: writing now would lose it for good
 		return
-	_apply_stored_fields(brand, state)
+	if stored_fields:
+		_apply_stored_fields(brand, state)
 	_apply_translations(brand, state)
 	save_state(state)
 	_clear_caches()
@@ -482,10 +485,47 @@ def _apply_stored_fields(brand, state):
 
 def translation_languages():
 	"""The site language, English, and every language a user has chosen for themselves. A user who
-	picks another language later gets the brand texts at the next save of the settings or migrate."""
+	picks another language later gets the brand texts right after (`on_user_language_change`)."""
 	languages = [frappe.db.get_single_value("System Settings", "language", cache=False) or "en", "en"]
 	languages += frappe.get_all("User", filters={"language": ["is", "set"]}, pluck="language", distinct=True)
 	return list(dict.fromkeys(languages))
+
+
+def on_user_language_change(doc, method=None):
+	"""User on_update: a user who takes a language the brand texts don't cover yet gets them right
+	after the save, not at the next migrate. Users made after the brand was applied (a new site's
+	demo or first users) would otherwise read the product's name in its help texts until then.
+
+	Only cheap checks here; the texts are written by a background job once the user is saved, in a
+	transaction of its own, so nothing about the brand can make the user's save fail. The stored
+	settings are left alone: only the translations depend on the language."""
+	language = doc.get("language")
+	if not language or not doc.has_value_changed("language"):
+		return
+	if not get_brand().app_name or not frappe.db.exists("DocType", STATE_DOCTYPE):
+		return
+	state = load_state()
+	if state is None or language in covered_languages(state):
+		# an unreadable state is logged by load_state and stops every write until it is fixed
+		return
+	frappe.enqueue(
+		"fake_company_brand.branding.apply_brand_translations",
+		queue="short",
+		job_id="fake_company_brand_translations",
+		deduplicate=True,
+		enqueue_after_commit=True,
+		now=bool(frappe.flags.in_test),
+	)
+
+
+def apply_brand_translations():
+	"""Background job: the brand translations only, for the languages in use now."""
+	_apply(get_brand(frappe.get_doc(SETTINGS)), stored_fields=False)
+
+
+def covered_languages(state):
+	"""The languages the brand texts were last written for."""
+	return {key.split(KEY_SEPARATOR, 1)[0] for key in state["translations"]}
 
 
 def branded_text(text, app_name):
