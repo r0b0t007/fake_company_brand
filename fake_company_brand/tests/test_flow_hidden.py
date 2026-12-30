@@ -393,6 +393,10 @@ class TestFlowHidden(IntegrationTestCase):
 		_set_flow(1)
 		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Flow Users")
 		self.assertEqual(_remembered(agent), [{"name": agent, "chat_access": None}])
+		# the test's own entry: out, so the site is as before
+		state = flow.load_state()
+		state["agents"] = [item for item in state["agents"] if flow._agent_name(item) != agent]
+		flow.save_state(state)
 
 	def test_agent_hidden_before_chat_access_is_given_back_as_guests(self):
 		"""A site that hid Flow on a Frappe with the `public` check remembers the agent by name."""
