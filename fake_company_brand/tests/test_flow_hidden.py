@@ -99,6 +99,11 @@ def _site_state():
 	}
 
 
+def _remembered(agent):
+	"""The state's entries for one agent."""
+	return [item for item in flow.load_state()["agents"] if flow._agent_name(item) == agent]
+
+
 def _raw_state():
 	return frappe.db.get_single_value(STATE_DOCTYPE, "state", cache=False)
 
@@ -332,8 +337,62 @@ class TestFlowHidden(IntegrationTestCase):
 		_set_flow(0)
 		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Flow Users")
 		_set_flow(0)  # idempotent: hiding again keeps what it was
+		self.assertEqual(_remembered(agent), [{"name": agent, "chat_access": "Website Users"}])
 		_set_flow(1)
 		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Website Users")
+
+	def test_a_change_made_while_hidden_is_what_comes_back(self):
+		if not _chat_access_field():
+			self.skipTest("this Frappe has no Chat Access on Flow Agent")
+		agent = _agent("Flow Switch Changed Agent", chat_access="Website Users")
+		self.made.append(("Flow Agent", agent))
+
+		_set_flow(0)
+		# the site opens it to guests while Flow is hidden; the next run closes it again
+		frappe.db.set_value("Flow Agent", agent, "chat_access", "Guests")
+		flow.apply_flow_visibility()
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Flow Users")
+		self.assertEqual(_remembered(agent), [{"name": agent, "chat_access": "Guests"}])
+		_set_flow(1)
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Guests")
+
+	def test_an_agent_declared_in_code_is_left_to_its_code(self):
+		"""Frappe writes such an agent from its app's code after each migrate: hiding closes it every
+		time, and showing leaves it to Frappe's sync (this one is declared nowhere, so it stays)."""
+		if not _chat_access_field():
+			self.skipTest("this Frappe has no Chat Access on Flow Agent")
+		agent = _agent("Flow Switch Declared Agent", chat_access="Guests")
+		self.made.append(("Flow Agent", agent))
+		frappe.db.set_value("Flow Agent", agent, "is_system_generated", 1)
+
+		_set_flow(0)
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Flow Users")
+		self.assertEqual(_remembered(agent), [])
+		# a migrate writes it from its code again; the after_migrate run closes it
+		frappe.db.set_value("Flow Agent", agent, "chat_access", "Guests")
+		flow.apply_flow_visibility()
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Flow Users")
+		# remembered by an older version of this app: still not reopened by it
+		state = flow.load_state()
+		state["agents"].append({"name": agent, "chat_access": "Guests"})
+		flow.save_state(state)
+		_set_flow(1)
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Flow Users")
+		self.assertEqual(_remembered(agent), [])
+
+	def test_an_entry_without_a_value_stays_closed(self):
+		if not _chat_access_field():
+			self.skipTest("this Frappe has no Chat Access on Flow Agent")
+		agent = _agent("Flow Switch Unknown Agent")
+		self.made.append(("Flow Agent", agent))
+		_set_flow(0)
+		state = flow.load_state()
+		state["agents"].append({"name": agent, "chat_access": None})
+		flow.save_state(state)
+
+		_set_flow(1)
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Flow Users")
+		self.assertEqual(_remembered(agent), [{"name": agent, "chat_access": None}])
 
 	def test_agent_hidden_before_chat_access_is_given_back_as_guests(self):
 		"""A site that hid Flow on a Frappe with the `public` check remembers the agent by name."""

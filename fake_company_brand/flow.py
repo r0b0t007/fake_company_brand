@@ -11,7 +11,8 @@ Off (the default) leaves Flow to Administrator alone:
   without a permission check;
 - Flow Agents open to people without a Flow role go back to Flow users only, since those chats
   skip permissions: Chat Access « Guests » or « Website Users » (the `public` check on Frappe
-  versions before Chat Access, which became « Guests »);
+  versions before Chat Access, which became « Guests »). Showing Flow puts a site agent's value
+  back and has Frappe write the agents apps declare in code again from that code;
 - Flow Knowledge Sources stop their daily auto sync;
 - shares of Flow documents are deleted, since one share is enough for `has_permission` on the
   DocType to answer yes.
@@ -246,6 +247,7 @@ def _show(state, lost=False):
 		if frappe.db.exists("Workspace", name):
 			frappe.db.set_value("Workspace", name, "is_hidden", 0, update_modified=False)
 	agents = _keep_failed(state["agents"], _reopen_agent)
+	_resync_declared_agents()
 	sources = _keep_failed(
 		state["knowledge_sources"], lambda name: _set_back("Flow Knowledge Source", name, "auto_sync", 1)
 	)
@@ -305,33 +307,64 @@ def _has_chat_access() -> bool:
 
 
 def _close_agents(remembered):
-	"""Agents others can chat with go back to Flow users only. Each is remembered as
-	{"name", "chat_access"}, or by name alone on a Frappe without Chat Access."""
+	"""Agents others can chat with go back to Flow users only. A site's own agent is remembered as
+	{"name", "chat_access"} (by name alone on a Frappe without Chat Access, where it was public); a
+	change of it made while Flow was hidden replaces what was remembered, the site having chosen
+	last. An agent an app declares in code is closed but not remembered: Frappe writes it again from
+	its code after each migrate, and showing Flow asks Frappe to do so (`_resync_declared_agents`)."""
+	known = {_agent_name(item): index for index, item in enumerate(remembered)}
 	if not _has_chat_access():
-		_switch("Flow Agent", {"public": 1}, "public", 0, remembered)
+		for name in frappe.get_all("Flow Agent", filters={"public": 1}, pluck="name"):
+			frappe.db.set_value("Flow Agent", name, "public", 0, update_modified=False)
+			if name not in known:
+				remembered.append(name)
 		return
-	known = {_agent_name(item) for item in remembered}
 	for agent in frappe.get_all(
 		"Flow Agent",
 		filters={"chat_access": ("not in", ("", FLOW_USERS_ONLY))},
-		fields=["name", "chat_access"],
+		fields=["name", "chat_access", "is_system_generated"],
 	):
 		frappe.db.set_value("Flow Agent", agent.name, "chat_access", FLOW_USERS_ONLY, update_modified=False)
-		if agent.name not in known:
-			remembered.append({"name": agent.name, "chat_access": agent.chat_access})
+		if agent.is_system_generated:
+			continue
+		entry = {"name": agent.name, "chat_access": agent.chat_access}
+		if agent.name in known:
+			remembered[known[agent.name]] = entry
+		else:
+			remembered.append(entry)
 
 
 def _reopen_agent(item):
 	"""Put back what `_close_agents` remembered. A name alone was a public agent, hidden before
-	Frappe had Chat Access: it gets « Guests », as Frappe's own patch does."""
+	Frappe had Chat Access: it gets « Guests », as Frappe's own patch does. An entry without a value,
+	or one the running Frappe cannot express, stays closed and is kept for the next show (False).
+	An agent declared in code is left to `_resync_declared_agents`."""
 	name = _agent_name(item)
 	if not frappe.db.exists("Flow Agent", name):
-		return
+		return None
+	value = item.get("chat_access") if isinstance(item, dict) else WAS_PUBLIC
 	if _has_chat_access():
-		value = item.get("chat_access") if isinstance(item, dict) else WAS_PUBLIC
-		frappe.db.set_value("Flow Agent", name, "chat_access", value or WAS_PUBLIC, update_modified=False)
-	else:
+		if frappe.db.get_value("Flow Agent", name, "is_system_generated"):
+			return None
+		if not value:
+			return False
+		frappe.db.set_value("Flow Agent", name, "chat_access", value, update_modified=False)
+	elif value == WAS_PUBLIC:
 		frappe.db.set_value("Flow Agent", name, "public", 1, update_modified=False)
+	else:
+		# « Website Users » has no equivalent before Chat Access
+		return False
+	return None
+
+
+def _resync_declared_agents():
+	"""Agents the apps declare in code get exactly what their code says now (Frappe's after_migrate
+	does the same), whatever they had when Flow was hidden."""
+	try:
+		from frappe.flow.lib.agent import sync_agents
+	except ImportError:
+		return
+	_attempt(_("Flow : agents déclarés non resynchronisés"), sync_agents)
 
 
 def _agent_name(item):
