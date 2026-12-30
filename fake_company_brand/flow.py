@@ -9,7 +9,9 @@ Off (the default) leaves Flow to Administrator alone:
 - the Flow workspaces are hidden (`Workspace.is_hidden`, which migrate keeps);
 - enabled Flow Triggers are switched off, since a trigger runs as a user and starts its sessions
   without a permission check;
-- public Flow Agents are made private, since Guest chats with a public agent skip permissions;
+- Flow Agents open to people without a Flow role go back to Flow users only, since those chats
+  skip permissions: Chat Access « Guests » or « Website Users » (the `public` check on Frappe
+  versions before Chat Access, which became « Guests »);
 - Flow Knowledge Sources stop their daily auto sync;
 - shares of Flow documents are deleted, since one share is enough for `has_permission` on the
   DocType to answer yes.
@@ -36,6 +38,9 @@ STATE_DOCTYPE = "Fake Company Brand Flow State"
 FLOW_MODULE = "Flow"
 ADMINISTRATOR = "Administrator"
 STANDARD = "standard"
+FLOW_USERS_ONLY = "Flow Users"
+# what a remembered agent with no recorded Chat Access was: public, which Frappe made « Guests »
+WAS_PUBLIC = "Guests"
 
 STATE_LISTS = (
 	"own_rows",
@@ -193,7 +198,7 @@ def _hide(state, lost=False):
 		state["workspaces"] = frappe.get_all("Workspace", {"module": FLOW_MODULE}, pluck="name")
 	_switch("Workspace", {"module": FLOW_MODULE, "is_hidden": 0}, "is_hidden", 1, state["workspaces"])
 	_switch("Flow Trigger", {"enabled": 1}, "enabled", 0, state["triggers"])
-	_switch("Flow Agent", {"public": 1}, "public", 0, state["agents"])
+	_close_agents(state["agents"])
 	_switch("Flow Knowledge Source", {"auto_sync": 1}, "auto_sync", 0, state["knowledge_sources"])
 	_delete_shares(state)
 
@@ -240,7 +245,7 @@ def _show(state, lost=False):
 	for name in state["workspaces"]:
 		if frappe.db.exists("Workspace", name):
 			frappe.db.set_value("Workspace", name, "is_hidden", 0, update_modified=False)
-	agents = _keep_failed(state["agents"], lambda name: _set_back("Flow Agent", name, "public", 1))
+	agents = _keep_failed(state["agents"], _reopen_agent)
 	sources = _keep_failed(
 		state["knowledge_sources"], lambda name: _set_back("Flow Knowledge Source", name, "auto_sync", 1)
 	)
@@ -291,6 +296,46 @@ def _restore_permission(row):
 def _set_back(doctype, name, fieldname, value):
 	if frappe.db.exists(doctype, name):
 		frappe.db.set_value(doctype, name, fieldname, value, update_modified=False)
+
+
+def _has_chat_access() -> bool:
+	"""Frappe replaced the Flow Agent's `public` check with Chat Access (patch
+	set_flow_agent_chat_access); the old column can stay behind, so ask the meta, not the table."""
+	return frappe.get_meta("Flow Agent").has_field("chat_access")
+
+
+def _close_agents(remembered):
+	"""Agents others can chat with go back to Flow users only. Each is remembered as
+	{"name", "chat_access"}, or by name alone on a Frappe without Chat Access."""
+	if not _has_chat_access():
+		_switch("Flow Agent", {"public": 1}, "public", 0, remembered)
+		return
+	known = {_agent_name(item) for item in remembered}
+	for agent in frappe.get_all(
+		"Flow Agent",
+		filters={"chat_access": ("not in", ("", FLOW_USERS_ONLY))},
+		fields=["name", "chat_access"],
+	):
+		frappe.db.set_value("Flow Agent", agent.name, "chat_access", FLOW_USERS_ONLY, update_modified=False)
+		if agent.name not in known:
+			remembered.append({"name": agent.name, "chat_access": agent.chat_access})
+
+
+def _reopen_agent(item):
+	"""Put back what `_close_agents` remembered. A name alone was a public agent, hidden before
+	Frappe had Chat Access: it gets « Guests », as Frappe's own patch does."""
+	name = _agent_name(item)
+	if not frappe.db.exists("Flow Agent", name):
+		return
+	if _has_chat_access():
+		value = item.get("chat_access") if isinstance(item, dict) else WAS_PUBLIC
+		frappe.db.set_value("Flow Agent", name, "chat_access", value or WAS_PUBLIC, update_modified=False)
+	else:
+		frappe.db.set_value("Flow Agent", name, "public", 1, update_modified=False)
+
+
+def _agent_name(item):
+	return item["name"] if isinstance(item, dict) else item
 
 
 def _switch(doctype, filters, fieldname, value, remembered):

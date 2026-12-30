@@ -30,7 +30,28 @@ def _set_flow(show):
 	settings.save(ignore_permissions=True)
 
 
-def _agent(title, public=0):
+def _chat_access_field():
+	"""Frappe replaced the agent's `public` check with Chat Access; the tests run on both."""
+	return frappe.get_meta("Flow Agent").has_field("chat_access")
+
+
+def _access(chat_access):
+	"""An agent's fields for a Chat Access value, on either Frappe."""
+	if _chat_access_field():
+		return {"chat_access": chat_access}
+	return {"public": int(chat_access == "Guests")}
+
+
+def _open_agents():
+	"""Agents people without a Flow role can chat with."""
+	if _chat_access_field():
+		return frappe.get_all(
+			"Flow Agent", {"chat_access": ["in", ["Guests", "Website Users"]]}, pluck="name", order_by="name"
+		)
+	return frappe.get_all("Flow Agent", {"public": 1}, pluck="name", order_by="name")
+
+
+def _agent(title, chat_access="Flow Users"):
 	model = frappe.db.get_value("Flow Model", {"title": "Flow Switch Model"}) or (
 		frappe.get_doc(
 			{
@@ -51,7 +72,7 @@ def _agent(title, public=0):
 				"model": model,
 				"instructions": "x",
 				"enabled": 1,
-				"public": public,
+				**_access(chat_access),
 			}
 		)
 		.insert(ignore_permissions=True)
@@ -73,7 +94,7 @@ def _site_state():
 		"state": state,
 		"workspaces": frappe.get_all("Workspace", {"module": "Flow"}, ["name", "is_hidden"], order_by="name"),
 		"triggers": frappe.get_all("Flow Trigger", {"enabled": 1}, pluck="name", order_by="name"),
-		"public_agents": frappe.get_all("Flow Agent", {"public": 1}, pluck="name", order_by="name"),
+		"open_agents": _open_agents(),
 		"shares": frappe.db.count("DocShare", {"share_doctype": ["in", flow.flow_doctypes()]}),
 	}
 
@@ -287,17 +308,46 @@ class TestFlowHidden(IntegrationTestCase):
 	def test_guest_cannot_chat_with_an_agent_that_was_public(self):
 		from frappe.flow.lib.session import new_session
 
-		public = _agent("Flow Switch Public Agent", public=1)
+		public = _agent("Flow Switch Public Agent", chat_access="Guests")
 		self.made.append(("Flow Agent", public))
 
 		_set_flow(0)
+		self.assertNotIn(public, _open_agents())
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):
 			new_session(public)
 		frappe.set_user(ADMINISTRATOR)
 
 		_set_flow(1)
-		self.assertEqual(frappe.db.get_value("Flow Agent", public, "public"), 1)
+		self.assertIn(public, _open_agents())
+		if _chat_access_field():
+			self.assertEqual(frappe.db.get_value("Flow Agent", public, "chat_access"), "Guests")
+
+	def test_website_users_agent_is_closed_and_given_back(self):
+		if not _chat_access_field():
+			self.skipTest("this Frappe has no Chat Access on Flow Agent")
+		agent = _agent("Flow Switch Website Agent", chat_access="Website Users")
+		self.made.append(("Flow Agent", agent))
+
+		_set_flow(0)
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Flow Users")
+		_set_flow(0)  # idempotent: hiding again keeps what it was
+		_set_flow(1)
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Website Users")
+
+	def test_agent_hidden_before_chat_access_is_given_back_as_guests(self):
+		"""A site that hid Flow on a Frappe with the `public` check remembers the agent by name."""
+		if not _chat_access_field():
+			self.skipTest("this Frappe has no Chat Access on Flow Agent")
+		agent = _agent("Flow Switch Old Public Agent")
+		self.made.append(("Flow Agent", agent))
+		_set_flow(0)
+		state = flow.load_state()
+		state["agents"].append(agent)
+		flow.save_state(state)
+
+		_set_flow(1)
+		self.assertEqual(frappe.db.get_value("Flow Agent", agent, "chat_access"), "Guests")
 
 	def test_knowledge_auto_sync_is_paused(self):
 		base = frappe.get_doc(
